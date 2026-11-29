@@ -18,6 +18,7 @@ import type {
   TokenSet,
 } from '@polykinesis/oklch-solver';
 import { audit, auditContrast, constraintsFor, parseEmittedOklch } from '@polykinesis/oklch-solver';
+import type { Graded, GradedPair, SideRead } from './commands/check.ts';
 
 /** One row per foreground: the pair it holds with the least margin. */
 export interface TokenRow {
@@ -237,6 +238,159 @@ export function reportMarkdown(report: Report): string {
   return `${sections.join('\n\n')}\n`;
 }
 
-export function reportJson(report: Report, extra: Readonly<Record<string, unknown>> = {}): string {
+export function reportJson(
+  report: Report | CheckReport,
+  extra: Readonly<Record<string, unknown>> = {},
+): string {
   return `${JSON.stringify({ ...report, ...extra }, null, 2)}\n`;
+}
+
+/** One graded pair, as `check` shows it. */
+export interface PairRow {
+  readonly label: string;
+  readonly kind: string;
+  /** The property and what it resolved to, as the table cell shows them. */
+  readonly foreground: string;
+  readonly background: string;
+  readonly required: number;
+  /** Null when either side could not be read; the failure line says why. */
+  readonly achieved: number | null;
+  readonly holds: boolean;
+}
+
+export interface ThemeCheck {
+  readonly theme: string;
+  readonly checked: number;
+  readonly holding: number;
+  readonly rows: readonly PairRow[];
+  readonly failureLines: readonly string[];
+}
+
+export interface CheckReport {
+  readonly ok: boolean;
+  readonly themes: readonly ThemeCheck[];
+  /** What was seen and not graded: imports, colours outside sRGB. */
+  readonly notes: readonly string[];
+}
+
+function sideCell(property: string, side: SideRead): string {
+  switch (side.kind) {
+    case 'color':
+      return `${property} ${side.text}`;
+    case 'unreadable':
+      return `${property} ${side.text}`;
+    case 'missing':
+      return `${property} (not declared)`;
+    case 'unresolved':
+      return `${property} (var(${side.name}) not declared)`;
+    case 'cycle':
+      return `${property} (refers to itself)`;
+  }
+}
+
+function sideFailure(label: string, property: string, side: SideRead, theme: string): string[] {
+  switch (side.kind) {
+    case 'color':
+      return [];
+    case 'missing':
+      return [`${label}: ${property} is not declared for ${theme}`];
+    case 'unresolved':
+      return [`${label}: ${property} uses var(${side.name}), which is not declared`];
+    case 'cycle':
+      return [`${label}: ${property} refers to itself through ${side.chain.join(' -> ')}`];
+    case 'unreadable':
+      return [`${label}: cannot read ${property} value ${side.text}: ${side.reason}`];
+  }
+}
+
+/** Why a pair could not be graded in one theme: one line per side that is not a colour. */
+export function readFailures(entry: GradedPair, theme: string): string[] {
+  const { label, foreground, background } = entry.pair;
+  return [
+    ...sideFailure(label, foreground, entry.foreground, theme),
+    ...sideFailure(label, background, entry.background, theme),
+  ];
+}
+
+export function buildCheckReport(graded: Graded): CheckReport {
+  const notes = new Set(graded.read.notes);
+  const themes = graded.themes.map((theme, index): ThemeCheck => {
+    const entries = graded.pairs.filter((entry) => entry.theme === index);
+    const rows = entries.map((entry) => pairRow(entry));
+    const failureLines = entries.flatMap((entry) => {
+      const reads = readFailures(entry, theme.name);
+      if (reads.length > 0) return reads;
+      const { label, required } = entry.pair;
+      return entry.achieved !== null && entry.achieved < required
+        ? [`${label}: ${ratio(entry.achieved)}, needs ${ratio(required)}`]
+        : [];
+    });
+    for (const entry of entries) {
+      for (const [property, side] of [
+        [entry.pair.foreground, entry.foreground],
+        [entry.pair.background, entry.background],
+      ] as const) {
+        if (side.kind === 'color' && side.outOfGamut) {
+          notes.add(
+            `${property} in ${theme.name} is oklch() outside sRGB. It is graded as written; the browser clips it, so the painted ratio may differ.`,
+          );
+        }
+      }
+    }
+    return {
+      theme: theme.name,
+      checked: rows.length,
+      holding: rows.filter((row) => row.holds).length,
+      rows,
+      failureLines,
+    };
+  });
+  return {
+    ok: themes.every((theme) => theme.holding === theme.checked),
+    themes,
+    notes: [...notes],
+  };
+}
+
+function pairRow(entry: GradedPair): PairRow {
+  const { label, kind, foreground, background, required } = entry.pair;
+  return {
+    label,
+    kind,
+    foreground: sideCell(foreground, entry.foreground),
+    background: sideCell(background, entry.background),
+    required,
+    achieved: entry.achieved,
+    holds: entry.achieved !== null && entry.achieved >= required,
+  };
+}
+
+export function checkMarkdown(report: CheckReport): string {
+  const heading = ['Pair', 'Foreground', 'Background', 'Needs', 'Achieved'];
+  const sections = report.themes.map((theme) => {
+    const lines = [
+      `## ${theme.theme}: ${String(theme.holding)} of ${String(theme.checked)} pairs hold`,
+      '',
+      `| ${heading.join(' | ')} |`,
+      `|${heading.map(() => ' --- |').join('')}`,
+      ...theme.rows.map(
+        (row) =>
+          `| ${[
+            row.label,
+            row.foreground,
+            row.background,
+            ratio(row.required),
+            row.achieved === null ? 'unreadable' : ratio(row.achieved),
+          ].join(' | ')} |`,
+      ),
+    ];
+    if (theme.failureLines.length > 0) {
+      lines.push('', '### Unmet', '', ...theme.failureLines.map((line) => `- ${line}`));
+    }
+    return lines.join('\n');
+  });
+  if (report.notes.length > 0) {
+    sections.push(['## Notes', '', ...report.notes.map((note) => `- ${note}`)].join('\n'));
+  }
+  return `${sections.join('\n\n')}\n`;
 }

@@ -11,7 +11,7 @@ import type { Mode } from '@polykinesis/oklch-solver';
 import { buildTokens } from '@polykinesis/oklch-solver';
 import { toCss } from '../exporters/css.ts';
 import { dtcgFileName, serialiseDtcg } from '../exporters/dtcg.ts';
-import { toTailwind } from '../exporters/tailwind.ts';
+import { tailwindBindings, toTailwind } from '../exporters/tailwind.ts';
 import { buildReport, reportJson, reportMarkdown } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
 import { fsError, invalid, loadConfig } from './shared.ts';
@@ -29,6 +29,20 @@ export interface SolveOptions {
 export async function solveCommand(options: SolveOptions): Promise<CommandOutcome> {
   const config = await loadConfig(options.config);
   if (config.kind === 'invalid') return config;
+  // Checked only when Tailwind is asked for: a name clash in a paid exporter must not
+  // refuse a config that is fine for tokens.css.
+  if (options.formats.includes('tailwind')) {
+    const names = tailwindBindings(config.value);
+    if (names.kind === 'invalid') {
+      return {
+        kind: 'invalid',
+        errors: names.errors.map((error) => ({
+          ...error,
+          path: `${options.config}: ${error.path}`,
+        })),
+      };
+    }
+  }
 
   const sets = options.modes.map((mode) => buildTokens(config.value, mode));
   const report = buildReport(sets, config.value);
@@ -39,14 +53,19 @@ export async function solveCommand(options: SolveOptions): Promise<CommandOutcom
     for (const format of options.formats) {
       switch (format) {
         case 'css':
-          outputs.set('tokens.css', toCss(sets));
+          outputs.set('tokens.css', toCss(sets, config.value.darkSelector));
           break;
         case 'tailwind': {
           // Bindings are inert without the values, so they never ship alone: tokens.css
           // holds every colour and the Tailwind file only points at it.
-          outputs.set('tokens.css', toCss(sets));
-          const [first] = sets;
-          if (first !== undefined) outputs.set('tokens.tailwind.css', toTailwind(first));
+          outputs.set('tokens.css', toCss(sets, config.value.darkSelector));
+          outputs.set(
+            'tokens.tailwind.css',
+            toTailwind(
+              config.value,
+              sets.map((set) => set.mode),
+            ),
+          );
           break;
         }
         case 'dtcg':

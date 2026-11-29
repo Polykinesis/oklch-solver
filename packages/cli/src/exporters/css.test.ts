@@ -2,7 +2,10 @@ import { readFileSync } from 'node:fs';
 import { buildTokens, defaultConfig } from '@polykinesis/oklch-solver';
 import type { Mode } from '@polykinesis/oklch-solver';
 import { describe, expect, it } from 'vitest';
-import { toCss } from './css.ts';
+import { toCss as toCssWith } from './css.ts';
+
+/** The default selector, as a config without darkSelector gets. */
+const toCss = (sets: Parameters<typeof toCssWith>[0]) => toCssWith(sets, '[data-theme="dark"]');
 
 const light = buildTokens(defaultConfig, 'light');
 const dark = buildTokens(defaultConfig, 'dark');
@@ -63,6 +66,16 @@ describe('toCss', () => {
 
   it('ends with one newline', () => {
     expect(toCss([light, dark])).toMatch(/[^\n]\n$/);
+  });
+
+  it('puts dark on .dark when the config asks, and says how to switch', () => {
+    const css = toCssWith([light, dark], '.dark');
+    expect(declarationsIn(css, '.dark')).toEqual(snapshot('dark'));
+    expect(css).toMatch(/\.dark \{\n {2}color-scheme: dark;/);
+    expect(css).toContain('Dark theme on .dark: add class="dark" to <html> to switch.');
+    expect(css).not.toContain('data-theme');
+    // The light block does not move.
+    expect(declarationsIn(css, ':root')).toEqual(snapshot('light'));
   });
 
   it('throws on a programmer error rather than emitting something odd', () => {

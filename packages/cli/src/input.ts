@@ -3,14 +3,16 @@
  *
  * The library reads and emits OKLCH and nothing else. People arrive
  * with hex, so the conversion lives here, through culori, and never reaches the library.
- * Two forms are read: hex, and CSS `oklch()`. Nothing is ever written back as hex.
+ * `parseColor` reads two forms, hex and CSS `oklch()`, for `fit`. `readCssColor` reads the
+ * wider set a stylesheet the solver did not write may hold, for `check`. Nothing is ever
+ * written back as hex.
  *
  * This parses; it does not judge. Whether an out-of-gamut `oklch()` is acceptable is the
  * calling command's decision, because a foreground gets its chroma fitted by the solver
  * and a background does not.
  */
 import type { Oklch } from '@polykinesis/oklch-solver';
-import { clamp01 } from '@polykinesis/oklch-solver';
+import { clamp01, isInGamut } from '@polykinesis/oklch-solver';
 import { converter, parse } from 'culori';
 import type { ConfigError, ParseResult } from './config.ts';
 
@@ -64,6 +66,64 @@ export function parseColor(input: string, where: string): ParseResult<Oklch> {
   // because sRGB white converts to 1.0000000000000002, and nothing is lighter than white.
   const hue = h === undefined || !Number.isFinite(h) ? 0 : wrapHue(h);
   return { kind: 'valid', value: { l: clamp01(l), c: Math.max(0, c), h: hue } };
+}
+
+export type CssColorRead =
+  | { readonly kind: 'color'; readonly color: Oklch; readonly outOfGamut: boolean }
+  | { readonly kind: 'unreadable'; readonly reason: string };
+
+/** Functions a value may hold that `check` reports rather than guesses at. */
+const NOT_READ: readonly (readonly [RegExp, string])[] = [
+  [/\blight-dark\(/, 'light-dark() picks a colour by color-scheme; give each theme its own value'],
+  [/\bcolor-mix\(/, 'color-mix() is computed by the browser; check reads literal colours only'],
+  [/\bcalc\(/, 'a calc() value is computed by the browser; check reads literal colours only'],
+  [/\bvar\(/, 'a var() reference that was not resolved'],
+];
+
+/**
+ * A colour as a stylesheet writes it: hex, `oklch()`, `rgb()` or `hsl()`, opaque only.
+ *
+ * Anything else is unreadable with a reason, never guessed: named colours, translucent
+ * values, the functions above, and bare channel lists such as `222 84% 5%`, which is how
+ * Tailwind 3 and older shadcn themes store a colour for `hsl(var(--x))` to wrap. An
+ * `oklch()` outside sRGB is read as written and flagged, since the browser clips it.
+ */
+export function readCssColor(input: string): CssColorRead {
+  const text = input.trim().toLowerCase();
+  const unreadable = (reason: string): CssColorRead => ({ kind: 'unreadable', reason });
+
+  for (const [pattern, reason] of NOT_READ) if (pattern.test(text)) return unreadable(reason);
+  if (/^-?[\d.]+(deg)?\s+[\d.]+%?\s+[\d.]+%?$/.test(text)) {
+    return unreadable(
+      'a bare channel list, as Tailwind 3 and older shadcn themes store colours; check reads complete colours such as hsl(222 84% 5%)',
+    );
+  }
+  const form = /^(#|oklch\(|rgba?\(|hsla?\()/.exec(text);
+  const parsed = parseOrUndefined(text);
+  if (form === null) {
+    return unreadable(
+      parsed === undefined
+        ? 'not a colour check can read'
+        : 'only hex, oklch(), rgb() and hsl() are read; write this colour in one of those',
+    );
+  }
+  if (parsed === undefined) {
+    const opening = form[1] ?? '';
+    return unreadable(`not a valid ${opening === '#' ? 'hex colour' : `${opening})`}`);
+  }
+  if (parsed.alpha !== undefined && parsed.alpha < 1) {
+    return unreadable('translucent: its contrast depends on what sits behind it');
+  }
+
+  const { l, c, h } = toOklch(parsed);
+  if (!Number.isFinite(l) || !Number.isFinite(c))
+    return unreadable('no numeric lightness or chroma');
+  const color: Oklch = {
+    l: clamp01(l),
+    c: Math.max(0, c),
+    h: h === undefined || !Number.isFinite(h) ? 0 : wrapHue(h),
+  };
+  return { kind: 'color', color, outOfGamut: !isInGamut(color) };
 }
 
 /**

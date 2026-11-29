@@ -16,13 +16,11 @@
  */
 import type { Mode, Oklch } from '@polykinesis/oklch-solver';
 import {
-  auditContrast,
   fitColor,
   formatOklch,
   isInGamut,
   fitChroma,
   floorChroma,
-  parseEmittedOklch,
   relativeLuminance,
   solve,
 } from '@polykinesis/oklch-solver';
@@ -30,10 +28,8 @@ import type { ConfigError } from '../config.ts';
 import { parseColor } from '../input.ts';
 import { ratio as showRatio } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
+import { HEADROOM, MAX_RATIO, gradeEmitted as graded } from './shared.ts';
 
-/** Headroom over the requested ratio, as `SOLVE_TARGETS.foreground` carries over 4.5. */
-const HEADROOM = 0.1;
-const MAX_RATIO = 21;
 export const DEFAULT_RATIO = 4.5;
 
 export interface FitOptions {
@@ -174,15 +170,6 @@ export function fitCommand(options: FitOptions): CommandOutcome {
     passes,
   };
   return { kind: passes ? 'pass' : 'unmet', output: options.json ? asJson(facts) : asText(facts) };
-}
-
-/** The audit's verdict on a colour as emitted: format, re-read, grade. */
-function graded(color: Oklch, background: Oklch): number {
-  const emitted = parseEmittedOklch(formatOklch(color));
-  if (emitted === null) {
-    throw new Error(`The library emitted a value its own audit cannot read: ${formatOklch(color)}`);
-  }
-  return auditContrast(emitted, background);
 }
 
 function tryOtherWay(

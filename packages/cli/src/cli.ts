@@ -15,6 +15,8 @@ import type { ConfigError } from './config.ts';
 import type { KeyContext } from './key.ts';
 import { DEFAULT_KEY_CONTEXT, checkKey, describeKey } from './key.ts';
 import { auditCommand } from './commands/audit.ts';
+import { checkCommand } from './commands/check.ts';
+import { fixCommand } from './commands/fix.ts';
 import { DEFAULT_RATIO, fitCommand } from './commands/fit.ts';
 import { DEFAULT_CONFIG_PATH, init } from './commands/init.ts';
 import type { CommandOutcome } from './commands/shared.ts';
@@ -44,6 +46,13 @@ Usage:
       --out <dir>                          Write files here. Only written if every
                                            constraint holds. Without it, report only.
   oklch-solver audit <tokens.css> <config> Re-check a tokens.css already on disk.
+  oklch-solver check <file.css> <pairs.json> [options]
+                                           Grade any stylesheet's colours against the
+                                           pairs a pairs.json declares: hex, oklch(),
+                                           rgb(), hsl(), var() chains, @media, @theme.
+      --fix                                Write a repaired copy, <file>.fixed.css, that
+                                           passes. Needs --key. Never writes <file.css>.
+      --out <path>                         With --fix: write the copy here instead.
   oklch-solver fit <colour> --against <colour> [options]
                                            Move one colour's lightness until it clears a
                                            ratio against one background. Hex or oklch().
@@ -54,10 +63,11 @@ Usage:
                                            (default: whichever side it is already on).
 
   --key <key>                              Any command: unlocks the paid features. The paid
-                                           oklch-solver skill supplies it. init, audit and
-                                           a free solve ignore it; fit checks any key it is
-                                           given, since a key asks for the fit. A key
-                                           covers every CLI released on or before its date.
+                                           oklch-solver skill supplies it. init, audit,
+                                           check and a free solve ignore it; fit checks any
+                                           key it is given, since a key asks for the fit. A
+                                           key covers every CLI released on or before its
+                                           date.
   --json                                   Any command: machine-readable output on stdout.
   --help, --version
 
@@ -67,7 +77,7 @@ Exit codes: 0 all constraints hold, 1 a constraint is unmet, 2 invalid input, 3 
 4 a paid feature without a valid key.
 `;
 
-const COMMANDS = ['init', 'solve', 'audit', 'fit'] as const;
+const COMMANDS = ['init', 'solve', 'audit', 'check', 'fit'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const OPTIONS = {
@@ -80,6 +90,7 @@ const OPTIONS = {
   against: { type: 'string' },
   ratio: { type: 'string' },
   key: { type: 'string' },
+  fix: { type: 'boolean' },
 } as const;
 
 /** Which options each command accepts. The rest are rejected by name, not ignored. */
@@ -87,6 +98,7 @@ const ALLOWED: Readonly<Record<Command, readonly string[]>> = {
   init: ['json', 'key'],
   solve: ['json', 'key', 'mode', 'format', 'out'],
   audit: ['json', 'key'],
+  check: ['json', 'key', 'fix', 'out'],
   fit: ['json', 'key', 'against', 'ratio', 'mode'],
 };
 
@@ -241,6 +253,34 @@ async function runCommand(
       const extra = tooMany(args, 2, '<tokens.css> <config>');
       if (extra !== undefined) return extra;
       return auditCommand({ tokens, config, json });
+    }
+    case 'check': {
+      const [css, pairs] = args;
+      if (css === undefined) return missing('<file.css>', 'a path to a stylesheet');
+      if (pairs === undefined) {
+        return missing('<pairs.json>', 'a path to a pairs file naming what to grade');
+      }
+      const extra = tooMany(args, 2, '<file.css> <pairs.json>');
+      if (extra !== undefined) return extra;
+      if (values.fix !== true) {
+        if (values.out !== undefined) {
+          return {
+            kind: 'invalid',
+            errors: [
+              {
+                path: '--out',
+                got: 'without --fix',
+                expected: '--out only with --fix',
+                hint: 'check alone writes nothing; --out names where --fix writes its copy.',
+              },
+            ],
+          };
+        }
+        return checkCommand({ css, pairs, json });
+      }
+      const refused = gate({ path: '--fix', got: 'check --fix' }, values.key, context);
+      if (refused !== undefined) return refused;
+      return fixCommand({ css, pairs, out: values.out, json });
     }
     case 'fit': {
       const [color] = args;

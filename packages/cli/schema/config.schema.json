@@ -117,6 +117,39 @@
         ],
         "additionalProperties": false
       }
+    },
+    "darkSelector": {
+      "description": "Selector of the dark theme block in tokens.css: [data-theme=\"dark\"] (default), or .dark as shadcn/ui and Tailwind's class strategy use.",
+      "type": "string",
+      "enum": [
+        "[data-theme=\"dark\"]",
+        ".dark"
+      ]
+    },
+    "tailwind": {
+      "description": "Tailwind v4 output (--format tailwind). Ignored by other formats.",
+      "type": "object",
+      "properties": {
+        "names": {
+          "description": "Utility names. short (default): text-fg, bg-surface-0, border-line. shadcn: shadcn/ui's names (bg-background, text-primary-foreground), mapped onto the solved tokens.",
+          "type": "string",
+          "enum": [
+            "short",
+            "shadcn"
+          ]
+        },
+        "primary": {
+          "description": "With shadcn names only: the product key that becomes shadcn's primary. Defaults to the first product.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "destructive": {
+          "description": "With shadcn names only: the semantic key whose text colour becomes shadcn's destructive. Defaults to danger.",
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "required": [

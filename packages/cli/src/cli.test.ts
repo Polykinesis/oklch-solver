@@ -160,6 +160,44 @@ describe('solve', () => {
     ]);
   });
 
+  it('writes shadcn names under .dark when the config asks for both', async () => {
+    const config = await writeConfig('c.json', {
+      ...defaultConfig,
+      darkSelector: '.dark',
+      tailwind: { names: 'shadcn', primary: 'east' },
+    });
+    const out = at('out');
+    const result = await paid([
+      'solve',
+      config,
+      '--mode',
+      'both',
+      '--format',
+      'tailwind',
+      '--out',
+      out,
+    ]);
+    expect(result.code).toBe(0);
+    const tailwind = await readFile(join(out, 'tokens.tailwind.css'), 'utf8');
+    expect(tailwind).toContain('\n.dark {\n  --background: var(--surface-0);');
+    expect(tailwind).toContain('  --primary: var(--accent-east);');
+    expect(tailwind).toContain('  --color-primary-foreground: var(--primary-foreground);');
+    expect(await readFile(join(out, 'tokens.css'), 'utf8')).toContain('\n.dark {\n');
+  });
+
+  it('refuses clashing Tailwind names with exit 2, and writes nothing', async () => {
+    const config = await writeConfig('c.json', {
+      ...defaultConfig,
+      semantics: [{ key: 'fg', label: 'Fg', hue: 10, chroma: 0.1 }],
+    });
+    const result = await paid(['solve', config, '--format', 'tailwind', '--out', at('out')]);
+    expectResult(result, 2, 'stderr', `${config}: semantics[0].key: got "fg"`);
+    expect(result.stderr).toContain('would bind --color-fg');
+    await expect(readdir(at('out'))).rejects.toThrow(/ENOENT/);
+    // The same config is fine for tokens.css alone.
+    expect((await free(['solve', config, '--out', at('css')])).code).toBe(0);
+  });
+
   it('reports without writing when there is no --out', async () => {
     const config = await writeConfig('c.json', defaultConfig);
     const result = await run(['solve', config]);
@@ -212,6 +250,51 @@ describe('solve', () => {
   });
 });
 
+describe('check', () => {
+  const css = ':root { --bg: #f6f8fa; --link: #2f7cf6; }\n';
+  const pairs = {
+    themes: [{ name: 'light', selector: ':root' }],
+    pairs: [{ label: 'Link', foreground: '--link', background: '--bg', kind: 'text' }],
+  };
+  async function inputs(): Promise<{ css: string; pairs: string }> {
+    await writeFile(at('styles.css'), css);
+    return { css: at('styles.css'), pairs: await writeConfig('pairs.json', pairs) };
+  }
+
+  it('grades for free, exit 1 on a failing pair, and ignores a key', async () => {
+    const files = await inputs();
+    const result = await free(['check', files.css, files.pairs]);
+    expectResult(result, 1, 'stdout', '| Link | --link #2f7cf6 | --bg #f6f8fa | 4.50:1 | 3.69:1 |');
+    const keyed = await run(['check', files.css, files.pairs, '--key', OUTDATED], CONTEXT);
+    expect(keyed.code).toBe(1);
+  });
+
+  it('refuses --fix without a key, naming it', async () => {
+    const files = await inputs();
+    const result = await free(['check', files.css, files.pairs, '--fix']);
+    expectResult(result, 4, 'stderr', '--fix: got check --fix without --key');
+  });
+
+  it('writes a repaired copy with --fix and a key, and leaves the source alone', async () => {
+    const files = await inputs();
+    const result = await paid(['check', files.css, files.pairs, '--fix']);
+    expectResult(result, 0, 'stdout', '## Repaired 1 value');
+    expect(await readFile(files.css, 'utf8')).toBe(css);
+    expect((await free(['check', at('styles.fixed.css'), files.pairs])).code).toBe(0);
+  });
+
+  it('refuses --out without --fix, and a missing argument', async () => {
+    const files = await inputs();
+    const out = await free(['check', files.css, files.pairs, '--out', at('x.css')]);
+    expectResult(out, 2, 'stderr', '--out: got without --fix');
+    expectResult(await free(['check', files.css]), 2, 'stderr', '<pairs.json>');
+  });
+
+  it('is in --help', async () => {
+    expectResult(await run(['--help']), 0, 'stdout', 'oklch-solver check <file.css> <pairs.json>');
+  });
+});
+
 describe('audit', () => {
   async function solved(): Promise<{ css: string; config: string }> {
     const config = await writeConfig('c.json', defaultConfig);
@@ -257,6 +340,36 @@ describe('audit', () => {
   it('ignores a block that declares no custom properties', async () => {
     const { css, config } = await solved();
     await writeFile(css, `${await readFile(css, 'utf8')}\nbody { color: red; }\n`);
+    expect((await run(['audit', css, config])).code).toBe(0);
+  });
+
+  it('solves and audits under .dark when the config names it', async () => {
+    const config = await writeConfig('c.json', { ...defaultConfig, darkSelector: '.dark' });
+    await paid(['solve', config, '--mode', 'both', '--out', at('out')]);
+    const text = await readFile(at('out/tokens.css'), 'utf8');
+    expect(text).toContain('\n.dark {\n');
+    expect(text).not.toContain('data-theme');
+    const result = await run(['audit', at('out/tokens.css'), config]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('## dark: 46 of 46');
+  });
+
+  it('refuses the other dark selector, naming the config line that fixes it', async () => {
+    // Written with the default selector, audited against a config that says .dark: the
+    // dark theme must not pass unread.
+    const { css } = await solved();
+    const dotDark = await writeConfig('d.json', { ...defaultConfig, darkSelector: '.dark' });
+    const result = await run(['audit', css, dotDark]);
+    expectResult(result, 2, 'stderr', 'custom properties only under :root and .dark');
+    expect(result.stderr).toContain(
+      'hint: The config\'s darkSelector is .dark, but this file\'s dark block is [data-theme="dark"]. Set "darkSelector": "[data-theme=\\"dark\\"]" in the config, or solve again.',
+    );
+  });
+
+  it('accepts the unquoted data-theme spelling as the same selector', async () => {
+    const { css, config } = await solved();
+    const text = await readFile(css, 'utf8');
+    await writeFile(css, text.replace('[data-theme="dark"] {', '[data-theme=dark] {'));
     expect((await run(['audit', css, config])).code).toBe(0);
   });
 });

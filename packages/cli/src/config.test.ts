@@ -22,6 +22,13 @@ function onlyError(input: unknown): ConfigError {
   return error;
 }
 
+/** What parseConfig returns for a document with no CLI settings: the defaults applied. */
+const withDefaults = (config: SolverConfig) => ({
+  ...config,
+  darkSelector: '[data-theme="dark"]',
+  tailwind: { names: 'short' },
+});
+
 const [north, east] = defaultConfig.products;
 const [success] = defaultConfig.semantics;
 if (north === undefined || east === undefined || success === undefined) {
@@ -29,13 +36,16 @@ if (north === undefined || east === undefined || success === undefined) {
 }
 
 describe('parseConfig', () => {
-  it('round-trips the default config unchanged', () => {
-    expect(parseConfig(defaultConfig)).toEqual({ kind: 'valid', value: defaultConfig });
+  it('round-trips the default config, adding only the CLI defaults', () => {
+    expect(parseConfig(defaultConfig)).toEqual({
+      kind: 'valid',
+      value: withDefaults(defaultConfig),
+    });
   });
 
-  it('accepts a $schema pointer and drops it, so the value is exactly a SolverConfig', () => {
+  it('accepts a $schema pointer and drops it', () => {
     const result = parseConfig({ $schema: './schema/config.schema.json', ...defaultConfig });
-    expect(result).toEqual({ kind: 'valid', value: defaultConfig });
+    expect(result).toEqual({ kind: 'valid', value: withDefaults(defaultConfig) });
   });
 
   it('never throws, whatever the document', () => {
@@ -90,7 +100,7 @@ describe('parseConfig', () => {
 
   it('accepts a product lightness and passes it through', () => {
     const input = { ...defaultConfig, products: [{ ...north, lightness: 0.5461 }] };
-    expect(parseConfig(input)).toEqual({ kind: 'valid', value: input });
+    expect(parseConfig(input)).toEqual({ kind: 'valid', value: withDefaults(input) });
   });
 
   it('rejects a product lightness outside 0 to 1', () => {
@@ -109,6 +119,110 @@ describe('parseConfig', () => {
     expect(onlyError({ ...defaultConfig, semantics: [{ ...success, label: '' }] })).toMatchObject({
       path: 'semantics[0].label',
       expected: 'a non-empty string',
+    });
+  });
+});
+
+describe('darkSelector', () => {
+  it('takes .dark, as shadcn/ui uses', () => {
+    const result = parseConfig({ ...defaultConfig, darkSelector: '.dark' });
+    expect(result).toMatchObject({ kind: 'valid', value: { darkSelector: '.dark' } });
+  });
+
+  it('refuses any other selector, so audit always knows which block is dark', () => {
+    const error = onlyError({ ...defaultConfig, darkSelector: 'html.dark' });
+    expect(error.path).toBe('darkSelector');
+    expect(error.expected).toContain('[data-theme="dark"]');
+    expect(error.expected).toContain('.dark');
+  });
+});
+
+describe('tailwind', () => {
+  it('makes shadcn primary the first product and destructive danger, when unnamed', () => {
+    const result = parseConfig({ ...defaultConfig, tailwind: { names: 'shadcn' } });
+    expect(result).toEqual({
+      kind: 'valid',
+      value: {
+        ...withDefaults(defaultConfig),
+        tailwind: { names: 'shadcn', primary: 'north', destructive: 'danger' },
+      },
+    });
+  });
+
+  it('makes shadcn destructive the semantic named', () => {
+    const result = parseConfig({
+      ...defaultConfig,
+      tailwind: { names: 'shadcn', destructive: 'warning' },
+    });
+    expect(result).toMatchObject({ value: { tailwind: { destructive: 'warning' } } });
+  });
+
+  it('refuses shadcn names when no semantic is danger and none is named', () => {
+    const semantics = defaultConfig.semantics.filter((entry) => entry.key !== 'danger');
+    const error = onlyError({ ...defaultConfig, semantics, tailwind: { names: 'shadcn' } });
+    expect(error.path).toBe('tailwind');
+    expect(error.hint).toBe(
+      'shadcn\'s destructive follows the semantic keyed "danger", and there is none. Set tailwind.destructive to one of: "success", "warning", "info".',
+    );
+  });
+
+  it('refuses a destructive that is not a semantic, or one without shadcn names', () => {
+    const unknown = onlyError({
+      ...defaultConfig,
+      tailwind: { names: 'shadcn', destructive: 'error' },
+    });
+    expect(unknown).toMatchObject({ path: 'tailwind.destructive', got: '"error"' });
+    expect(unknown.hint).toBe('Semantics are "success", "warning", "danger", "info".');
+    const short = onlyError({ ...defaultConfig, tailwind: { destructive: 'danger' } });
+    expect(short.path).toBe('tailwind.destructive');
+  });
+
+  it('makes shadcn primary the product named', () => {
+    const result = parseConfig({
+      ...defaultConfig,
+      tailwind: { names: 'shadcn', primary: 'east' },
+    });
+    expect(result).toMatchObject({ value: { tailwind: { names: 'shadcn', primary: 'east' } } });
+  });
+
+  it('defaults to short names, with no primary', () => {
+    const result = parseConfig({ ...defaultConfig, tailwind: {} });
+    expect(result).toMatchObject({ value: { tailwind: { names: 'short' } } });
+    if (result.kind === 'valid') expect(result.value.tailwind).not.toHaveProperty('primary');
+  });
+
+  it('refuses a primary that is not a product, and lists the products', () => {
+    const error = onlyError({ ...defaultConfig, tailwind: { names: 'shadcn', primary: 'west' } });
+    expect(error).toMatchObject({
+      path: 'tailwind.primary',
+      got: '"west"',
+      expected: 'the key of one of the products',
+    });
+    expect(error.hint).toBe('Products are "north", "east", "south".');
+  });
+
+  it('refuses a primary without shadcn names, where it would do nothing', () => {
+    const error = onlyError({ ...defaultConfig, tailwind: { primary: 'north' } });
+    expect(error).toMatchObject({ path: 'tailwind.primary' });
+    expect(error.hint).toMatch(/applies only with "names": "shadcn"/);
+    expect(error.hint).toMatch(/^tailwind\.primary names what becomes shadcn's primary/);
+  });
+
+  it('refuses shadcn names with no product to become primary', () => {
+    const error = onlyError({ ...defaultConfig, products: [], tailwind: { names: 'shadcn' } });
+    expect(error).toMatchObject({
+      path: 'tailwind.names',
+      expected: 'at least one product with shadcn names',
+    });
+  });
+
+  it('refuses an unknown names value and an unknown key', () => {
+    expect(onlyError({ ...defaultConfig, tailwind: { names: 'long' } }).path).toBe(
+      'tailwind.names',
+    );
+    expect(onlyError({ ...defaultConfig, tailwind: { prefix: 'x' } })).toMatchObject({
+      path: 'tailwind',
+      got: 'key "prefix"',
     });
   });
 });
@@ -234,10 +348,10 @@ describe('acceptance', () => {
     }),
   });
 
-  it('accepts every in-range config and returns it unchanged', () => {
+  it('accepts every in-range config and returns it with only the CLI defaults added', () => {
     fc.assert(
       fc.property(config, (input) => {
-        expect(parseConfig(input)).toEqual({ kind: 'valid', value: input });
+        expect(parseConfig(input)).toEqual({ kind: 'valid', value: withDefaults(input) });
       }),
     );
   });
@@ -252,7 +366,8 @@ describe('configJsonSchema', () => {
 
   it('closes every object, as the parser does', () => {
     expect(configJsonSchema.additionalProperties).toBe(false);
-    expect(serialised.match(/"additionalProperties":false/g)).toHaveLength(4);
+    // The root, neutral, a product, a semantic and the tailwind settings.
+    expect(serialised.match(/"additionalProperties":false/g)).toHaveLength(5);
   });
 
   it('leaves product lightness out of required', () => {

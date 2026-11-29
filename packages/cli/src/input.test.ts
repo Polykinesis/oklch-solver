@@ -2,7 +2,7 @@ import { isInGamut } from '@polykinesis/oklch-solver';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { ConfigError } from './config.ts';
-import { parseColor } from './input.ts';
+import { parseColor, readCssColor } from './input.ts';
 
 function valueOf(input: string) {
   const result = parseColor(input, '<colour>');
@@ -156,6 +156,60 @@ describe('rejections', () => {
           expect(Number.isFinite(result.value.h)).toBe(true);
         }
       }),
+    );
+  });
+});
+
+describe('readCssColor', () => {
+  const colorOf = (text: string) => {
+    const read = readCssColor(text);
+    if (read.kind === 'unreadable') return expect.fail(`${text}: ${read.reason}`);
+    return read;
+  };
+
+  it('reads hex, oklch(), rgb() and hsl() to the same colour where they agree', () => {
+    const hex = colorOf('#2563EB').color;
+    for (const text of ['rgb(37 99 235)', 'rgb(37, 99, 235)', 'rgba(37, 99, 235, 1)']) {
+      const color = colorOf(text).color;
+      expect(color.l).toBeCloseTo(hex.l, 10);
+      expect(color.c).toBeCloseTo(hex.c, 10);
+      expect(color.h).toBeCloseTo(hex.h, 8);
+    }
+    expect(colorOf('hsl(0 0% 100%)').color.l).toBeCloseTo(1, 10);
+    expect(colorOf('oklch(0.55 0.2 264)').color).toEqual({ l: 0.55, c: 0.2, h: 264 });
+  });
+
+  it('reads an oklch() outside sRGB as written, and flags it', () => {
+    expect(colorOf('oklch(0.9 0.35 150)')).toMatchObject({ outOfGamut: true });
+    expect(colorOf('#ff0000')).toMatchObject({ outOfGamut: false });
+  });
+
+  it.each([
+    ['#2563eb80', /translucent/],
+    ['rgb(0 0 0 / 50%)', /translucent/],
+    ['red', /only hex, oklch\(\), rgb\(\) and hsl\(\)/],
+    ['transparent', /translucent|only hex/],
+    ['currentColor', /not a colour/],
+    ['222 84% 5%', /bare channel list/],
+    ['222.2 47.4% 11.2%', /bare channel list/],
+    ['light-dark(#fff, #000)', /light-dark\(\)/],
+    ['color-mix(in oklab, #fff 50%, #000)', /color-mix\(\)/],
+    ['rgb(calc(10 * 2) 0 0)', /calc\(\)/],
+    ['var(--x)', /var\(\)/],
+    ['#ggg', /not a valid hex/],
+    ['lab(50% 20 30)', /only hex/],
+  ])('reports %s as unreadable, with a reason', (text, reason) => {
+    const read = readCssColor(text);
+    expect(read.kind).toBe('unreadable');
+    if (read.kind === 'unreadable') expect(read.reason).toMatch(reason);
+  });
+
+  it('never throws, whatever the text', () => {
+    fc.assert(
+      fc.property(fc.string(), (text) => {
+        expect(['color', 'unreadable']).toContain(readCssColor(text).kind);
+      }),
+      { numRuns: 500 },
     );
   });
 });

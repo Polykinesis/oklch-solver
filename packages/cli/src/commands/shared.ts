@@ -5,9 +5,12 @@
  * keeps the 0 / 1 / 2 / 4 contract in one place and every command testable without a process.
  */
 import { readFile } from 'node:fs/promises';
-import type { SolverConfig } from '@polykinesis/oklch-solver';
-import type { ConfigError, ParseResult } from '../config.ts';
+import type { Oklch } from '@polykinesis/oklch-solver';
+import { auditContrast, formatOklch, parseEmittedOklch } from '@polykinesis/oklch-solver';
+import type { CliConfig, ConfigError, ParseResult } from '../config.ts';
 import { parseConfig } from '../config.ts';
+import type { PairsFile } from '../pairs.ts';
+import { parsePairs } from '../pairs.ts';
 
 export type CommandOutcome =
   /** Everything checked holds. Exit 0. */
@@ -18,6 +21,24 @@ export type CommandOutcome =
   | { readonly kind: 'invalid'; readonly errors: readonly ConfigError[] }
   /** A paid feature was asked for without a valid key (see key.ts). Exit 4. */
   | { readonly kind: 'needs-key'; readonly errors: readonly ConfigError[] };
+
+/** Headroom over a requested ratio, as `SOLVE_TARGETS.foreground` carries over 4.5. */
+export const HEADROOM = 0.1;
+/** Black on white. A target is never above it. */
+export const MAX_RATIO = 21;
+
+/**
+ * The audit's verdict on a colour as it would be emitted: format, re-read, grade. Used by
+ * every command that moves a colour (`fit`, `check --fix`), so what they report is the
+ * ratio of the string they hand back, by the audit's maths, not the solver's.
+ */
+export function gradeEmitted(color: Oklch, background: Oklch): number {
+  const emitted = parseEmittedOklch(formatOklch(color));
+  if (emitted === null) {
+    throw new Error(`The library emitted a value its own audit cannot read: ${formatOklch(color)}`);
+  }
+  return auditContrast(emitted, background);
+}
 
 export function invalid(error: ConfigError): CommandOutcome {
   return { kind: 'invalid', errors: [error] };
@@ -55,9 +76,16 @@ export async function readText(path: string, where: string): Promise<ParseResult
   }
 }
 
-/** Read and validate a config file. Errors are prefixed with the file, as a linter does. */
-export async function loadConfig(path: string): Promise<ParseResult<SolverConfig>> {
-  const text = await readText(path, '<config>');
+/**
+ * Read a JSON document and validate it. Errors are prefixed with the file, as a linter does.
+ * `where` names the argument when the file itself cannot be read.
+ */
+async function loadJson<T>(
+  path: string,
+  where: string,
+  validate: (document: unknown) => ParseResult<T>,
+): Promise<ParseResult<T>> {
+  const text = await readText(path, where);
   if (text.kind === 'invalid') return text;
 
   let document: unknown;
@@ -73,12 +101,20 @@ export async function loadConfig(path: string): Promise<ParseResult<SolverConfig
     };
   }
 
-  const result = parseConfig(document);
+  const result = validate(document);
   if (result.kind === 'valid') return result;
   return {
     kind: 'invalid',
     errors: result.errors.map((error) => ({ ...error, path: `${path}: ${error.path}` })),
   };
+}
+
+export function loadConfig(path: string): Promise<ParseResult<CliConfig>> {
+  return loadJson(path, '<config>', parseConfig);
+}
+
+export function loadPairs(path: string): Promise<ParseResult<PairsFile>> {
+  return loadJson(path, '<pairs.json>', parsePairs);
 }
 
 /** The CLI's own version, read at run time so `dist/` and `src/` agree without a build step. */

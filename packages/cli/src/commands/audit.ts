@@ -1,8 +1,9 @@
 /**
  * `oklch-solver audit <tokens.css> <config>`: re-check a tokens file already on disk.
  *
- * Reads the custom properties back from the `:root` and `[data-theme="dark"]` blocks the
- * CSS exporter writes, and runs the library's audit on the strings as found. A value
+ * Reads the custom properties back from the `:root` block and the dark block the CSS
+ * exporter writes, under the config's `darkSelector` and no other, and runs the library's
+ * audit on the strings as found. A value
  * edited by hand into something the audit cannot read, a hex for instance, is reported as
  * unreadable rather than skipped. A block under any other selector that declares custom
  * properties is an error, not skipped: a rescoped block would otherwise hide a whole
@@ -10,7 +11,8 @@
  */
 import type { Mode, Oklch, Token, TokenSet } from '@polykinesis/oklch-solver';
 import { parseEmittedOklch } from '@polykinesis/oklch-solver';
-import type { ConfigError, ParseResult } from '../config.ts';
+import type { ConfigError, DarkSelector, ParseResult } from '../config.ts';
+import { DARK_SELECTORS } from '../config.ts';
 import { buildReport, reportJson, reportMarkdown } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
 import { loadConfig, readText } from './shared.ts';
@@ -32,7 +34,7 @@ export async function auditCommand(options: AuditOptions): Promise<CommandOutcom
   ];
   if (text.kind === 'invalid' || config.kind === 'invalid') return { kind: 'invalid', errors };
 
-  const sets = parseTokensCss(text.value, options.tokens);
+  const sets = parseTokensCss(text.value, options.tokens, config.value.darkSelector);
   if (sets.kind === 'invalid') return sets;
 
   const report = buildReport(sets.value, config.value);
@@ -40,12 +42,27 @@ export async function auditCommand(options: AuditOptions): Promise<CommandOutcom
   return { kind: report.ok ? 'pass' : 'unmet', output };
 }
 
-/** Selector spellings accepted for each block. */
-function modeFor(selector: string): Mode | undefined {
-  const normal = selector.replace(/\s+/g, '').replace(/'/g, '"');
+/** Whitespace and quote style do not change a selector; anything else does. */
+function normalise(selector: string): string {
+  return selector
+    .replace(/\s+/g, '')
+    .replace(/'/g, '"')
+    .replace(/^\[data-theme=dark\]$/, '[data-theme="dark"]');
+}
+
+/**
+ * Which block a selector is: light, dark under the config's selector, or the other allowed
+ * dark selector, which is named in the error so the fix is one config line.
+ */
+function modeFor(
+  selector: string,
+  darkSelector: DarkSelector,
+): Mode | { readonly otherDark: DarkSelector } | undefined {
+  const normal = normalise(selector);
   if (normal === ':root') return 'light';
-  if (normal === '[data-theme="dark"]' || normal === '[data-theme=dark]') return 'dark';
-  return undefined;
+  if (normal === darkSelector) return 'dark';
+  const other = DARK_SELECTORS.find((option) => option === normal);
+  return other === undefined ? undefined : { otherDark: other };
 }
 
 /**
@@ -56,7 +73,11 @@ const UNKNOWN: Oklch = { l: Number.NaN, c: Number.NaN, h: Number.NaN };
 
 const DECLARATION = /--([\w-]+)\s*:\s*([^;]+)/g;
 
-export function parseTokensCss(css: string, file: string): ParseResult<TokenSet[]> {
+export function parseTokensCss(
+  css: string,
+  file: string,
+  darkSelector: DarkSelector,
+): ParseResult<TokenSet[]> {
   const source = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const byMode = new Map<Mode, Map<string, Token>>();
   const errors: ConfigError[] = [];
@@ -64,16 +85,19 @@ export function parseTokensCss(css: string, file: string): ParseResult<TokenSet[
   for (const block of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     const [, selector = '', body = ''] = block;
     const declarations = [...body.matchAll(DECLARATION)];
-    const mode = modeFor(selector.trim());
-    if (mode === undefined) {
+    const mode = modeFor(selector.trim(), darkSelector);
+    if (mode === undefined || typeof mode === 'object') {
       // Blocks with no custom properties cannot hide a token, so they are ignored.
       if (declarations.length > 0) {
         const shown = selector.trim().replace(/\s+/g, ' ');
         errors.push({
           path: '<tokens.css>',
           got: `${JSON.stringify(file)}, a \`${shown}\` block declaring ${String(declarations.length)} custom ${declarations.length === 1 ? 'property' : 'properties'}`,
-          expected: 'custom properties only under :root and [data-theme="dark"]',
-          hint: 'audit reads the blocks solve wrote. Restore the selector, or move other rules to another file.',
+          expected: `custom properties only under :root and ${darkSelector}`,
+          hint:
+            mode === undefined
+              ? 'audit reads the blocks solve wrote. Restore the selector, or move other rules to another file.'
+              : `The config's darkSelector is ${darkSelector}, but this file's dark block is ${mode.otherDark}. Set "darkSelector": ${JSON.stringify(mode.otherDark)} in the config, or solve again.`,
         });
       }
       continue;
@@ -95,7 +119,7 @@ export function parseTokensCss(css: string, file: string): ParseResult<TokenSet[
       errors: [
         {
           path: '<tokens.css>',
-          got: `${JSON.stringify(file)}, with no :root or [data-theme="dark"] block`,
+          got: `${JSON.stringify(file)}, with no :root or ${darkSelector} block`,
           expected: 'a tokens.css written by oklch-solver solve',
         },
       ],

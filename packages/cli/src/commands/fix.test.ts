@@ -1,0 +1,205 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { checkCommand } from './check.ts';
+import { defaultOut, fixCommand } from './fix.ts';
+
+/** The link misses 4.5 in light; dark is fine. */
+const CSS = `:root {
+  --blue-600: #2f7cf6;
+  --color-bg: #f6f8fa;
+  --color-fg: #1f2328;
+  --color-link: var(--blue-600);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #0d1117;
+    --color-fg: #e6edf3;
+    --color-link: #4493f8;
+  }
+}
+`;
+
+const THEMES = [
+  { name: 'light', selector: ':root' },
+  { name: 'dark', selector: ':root', media: '(prefers-color-scheme: dark)' },
+];
+const PAIRS = {
+  themes: THEMES,
+  pairs: [
+    { label: 'Text', foreground: '--color-fg', background: '--color-bg', kind: 'text' },
+    { label: 'Link', foreground: '--color-link', background: '--color-bg', kind: 'text' },
+  ],
+};
+
+let dir = '';
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'oklch-solver-fix-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+async function files(css: string, pairs: unknown = PAIRS): Promise<{ css: string; pairs: string }> {
+  const paths = { css: join(dir, 'styles.css'), pairs: join(dir, 'pairs.json') };
+  await writeFile(paths.css, css);
+  await writeFile(paths.pairs, JSON.stringify(pairs));
+  return paths;
+}
+
+const fix = (paths: { css: string; pairs: string }, out?: string) =>
+  fixCommand({ ...paths, out, json: false });
+
+describe('check --fix', () => {
+  it('writes a repaired copy that check passes, and never touches the source', async () => {
+    const paths = await files(CSS);
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('pass');
+    if (outcome.kind !== 'pass') return;
+
+    expect(await readFile(paths.css, 'utf8')).toBe(CSS);
+    const copy = join(dir, 'styles.fixed.css');
+    const fixed = await readFile(copy, 'utf8');
+    expect(fixed.startsWith('/* Repaired by oklch-solver check --fix from styles.css.')).toBe(true);
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+
+    // The repair lands on the declaration that holds the colour, past the var() hop, and
+    // nothing else in the file moves.
+    const changed = fixed
+      .split('\n')
+      .slice(1)
+      .filter((line, i) => line !== CSS.split('\n')[i]);
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toMatch(/^ {2}--blue-600: oklch\([\d.]+ [\d.]+ [\d.]+\);$/);
+    expect(outcome.output).toMatch(/## Repaired 1 value\n/);
+    expect(outcome.output).toMatch(/\| --blue-600 \| 2 \| #2f7cf6 \| oklch\(/);
+    expect(outcome.output).toContain('styles.css is unchanged');
+  });
+
+  it('solves a value shared across themes against every background it meets', async () => {
+    // --brand paints the link in both themes, so one value must clear both backgrounds.
+    // #bbbbbb misses 3:1 on white and clears it on #111111; the repair must keep both.
+    const css = ':root { --brand: #bbbbbb; --bg: #ffffff; }\n.dark { --bg: #111111; }';
+    const pairs = {
+      themes: [
+        { name: 'light', selector: ':root' },
+        { name: 'dark', selector: '.dark' },
+      ],
+      pairs: [{ label: 'Brand', foreground: '--brand', background: '--bg', kind: 'non-text' }],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('pass');
+    if (outcome.kind === 'pass') expect(outcome.output).toMatch(/## Repaired 1 value/);
+    const copy = join(dir, 'styles.fixed.css');
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+  });
+
+  it('writes nothing when no lightness clears every background, and says why', async () => {
+    const css = ':root { --fg: #777777; --white: #ffffff; --black: #000000; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'On white', foreground: '--fg', background: '--white', kind: 'text' },
+        { label: 'On black', foreground: '--fg', background: '--black', kind: 'text' },
+      ],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('unmet');
+    if (outcome.kind === 'unmet') {
+      expect(outcome.output).toContain('## Not repaired: 1 conflict. Nothing written.');
+      expect(outcome.output).toContain(
+        '--fg (line 1): no lightness clears every background it is paired with (--white, --black)',
+      );
+    }
+    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+  });
+
+  it('writes nothing when a repaired value is another pair’s background and breaks it', async () => {
+    // --x fails as text on white; moving it darker breaks --z, which sits on --x.
+    const css = ':root { --x: #aaaaaa; --y: #ffffff; --z: #333333; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'X on Y', foreground: '--x', background: '--y', kind: 'text' },
+        { label: 'Z on X', foreground: '--z', background: '--x', kind: 'text' },
+      ],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('unmet');
+    if (outcome.kind === 'unmet') {
+      expect(outcome.output).toMatch(
+        /- Z on X \(light\): [\d.]+:1 after the repair, needs 4\.50:1/,
+      );
+    }
+    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+  });
+
+  it('writes nothing for a side it cannot read, giving check’s reason', async () => {
+    const css = ':root { --fg: light-dark(#777, #888); --bg: #ffffff; --ok: #777777; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'Unread', foreground: '--fg', background: '--bg', kind: 'text' },
+        { label: 'Fixable', foreground: '--ok', background: '--bg', kind: 'text' },
+      ],
+    };
+    const outcome = await fix(await files(css, pairs));
+    expect(outcome.kind).toBe('unmet');
+    if (outcome.kind === 'unmet') expect(outcome.output).toContain('- Unread: cannot read --fg');
+  });
+
+  it('writes nothing when every pair already holds', async () => {
+    const paths = await files(CSS.replace('#2f7cf6', '#0969da'));
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('pass');
+    if (outcome.kind === 'pass')
+      expect(outcome.output).toContain('nothing to repair. Nothing written.');
+    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+  });
+
+  it('replaces its own earlier copy, and refuses to overwrite any other file', async () => {
+    const paths = await files(CSS);
+    expect((await fix(paths)).kind).toBe('pass');
+    expect((await fix(paths)).kind).toBe('pass');
+
+    const foreign = join(dir, 'theirs.css');
+    await writeFile(foreign, 'body {}');
+    expect(await fix(paths, foreign)).toMatchObject({
+      kind: 'invalid',
+      errors: [{ path: '--out' }],
+    });
+    expect(await readFile(foreign, 'utf8')).toBe('body {}');
+  });
+
+  it('refuses --out pointing at the source', async () => {
+    const paths = await files(CSS);
+    expect(await fix(paths, paths.css)).toMatchObject({
+      kind: 'invalid',
+      errors: [{ path: '--out', expected: 'a path other than the stylesheet' }],
+    });
+  });
+
+  it('gives the changes and the regraded report as JSON', async () => {
+    const paths = await files(CSS);
+    const outcome = await fixCommand({ ...paths, out: undefined, json: true });
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+    expect(JSON.parse(outcome.output)).toMatchObject({
+      ok: true,
+      file: join(dir, 'styles.fixed.css'),
+      changes: [{ property: '--blue-600', line: 2, before: '#2f7cf6' }],
+      conflicts: [],
+    });
+  });
+});
+
+describe('defaultOut', () => {
+  it('puts .fixed before .css, beside the source', () => {
+    expect(defaultOut('src/styles.css')).toBe('src/styles.fixed.css');
+    expect(defaultOut('theme.CSS')).toBe('theme.fixed.css');
+    expect(defaultOut('tokens')).toBe('tokens.fixed.css');
+  });
+});

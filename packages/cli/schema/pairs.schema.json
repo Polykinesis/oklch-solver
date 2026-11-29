@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Editor schema pointer. Ignored by check.",
+      "type": "string"
+    },
+    "themes": {
+      "description": "Where each theme lives in the stylesheet. Every pair is graded in every theme.",
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shown in the report heading, such as light or dark."
+          },
+          "selector": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The selector of the block that holds this theme, such as :root or .dark; @theme reads a Tailwind v4 @theme block."
+          },
+          "media": {
+            "description": "The @media condition the block sits in, such as (prefers-color-scheme: dark).",
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "name",
+          "selector"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "pairs": {
+      "description": "Foreground and background pairs to grade.",
+      "minItems": 1,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shown in the report."
+          },
+          "foreground": {
+            "type": "string",
+            "pattern": "^--[A-Za-z0-9_-]+$",
+            "description": "A custom property declared in the stylesheet, such as --color-link."
+          },
+          "background": {
+            "type": "string",
+            "pattern": "^--[A-Za-z0-9_-]+$",
+            "description": "A custom property declared in the stylesheet, such as --color-link."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text",
+              "large-text",
+              "non-text"
+            ],
+            "description": "text needs 4.5:1; large-text and non-text (borders, icons, focus rings) need 3:1. WCAG 2.2, 1.4.3 and 1.4.11."
+          }
+        },
+        "required": [
+          "label",
+          "foreground",
+          "background",
+          "kind"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "themes",
+    "pairs"
+  ],
+  "additionalProperties": false,
+  "description": "An oklch-solver pairs file, for check."
+}
