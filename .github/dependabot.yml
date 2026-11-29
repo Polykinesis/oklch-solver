@@ -1,0 +1,33 @@
+# Runtime dependencies of the CLI are pinned exact (zod, culori) because npx ignores
+# lockfiles, so this is what moves them. Cooldown: a release must be a week old before a PR
+# proposes it, which is the window in which a compromised publish is usually caught.
+version: 2
+updates:
+  - package-ecosystem: npm
+    # The root holds pnpm-lock.yaml and the dev toolchain; each package holds its own deps.
+    directories:
+      - /
+      - /packages/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    ignore:
+      # typescript-eslint 8.x refuses TypeScript 7 ("does not support TS 7.0"), which fails
+      # the whole dev-tooling group. Remove once typescript-eslint supports 7.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
+    groups:
+      dev-tooling:
+        dependency-type: development
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

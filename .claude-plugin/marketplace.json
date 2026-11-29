@@ -1,0 +1,14 @@
+{
+  "name": "oklch-solver",
+  "description": "Accessible OKLCH colour palettes, solved and audited against WCAG 2.2, by Polykinesis Ltd.",
+  "owner": {
+    "name": "Polykinesis Ltd"
+  },
+  "plugins": [
+    {
+      "name": "oklch-solver-lite",
+      "source": "./",
+      "description": "Solve a light theme of CSS colour tokens from brand colours so every pair passes WCAG 2.2 contrast, and audit a tokens.css."
+    }
+  ]
+}

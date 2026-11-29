@@ -1,0 +1,14 @@
+node_modules/
+dist/
+pnpm-lock.yaml
+**/__snapshots__/**
+
+# Generated. `pnpm schema:check` owns its exact bytes; Prettier would collapse its arrays.
+packages/cli/schema/
+
+# Local Claude Code settings. Ignored by the global gitignore, which Prettier does not read.
+.claude/
+
+# Prose is hand-wrapped and stays that way. Prettier's markdown pass rewraps
+# paragraphs and renumbers lists, which would churn every ADR for nothing.
+*.md

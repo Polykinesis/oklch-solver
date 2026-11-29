@@ -1,0 +1,50 @@
+{
+  "name": "@polykinesis/oklch-solver-cli",
+  "version": "0.1.0",
+  "description": "Command line for @polykinesis/oklch-solver. Solve a palette from a config, audit emitted tokens, fit one colour against a background. Exports CSS, Tailwind v4 and DTCG.",
+  "license": "MIT",
+  "author": "Polykinesis Ltd",
+  "homepage": "https://github.com/Polykinesis/oklch-solver/tree/main/packages/cli#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Polykinesis/oklch-solver.git",
+    "directory": "packages/cli"
+  },
+  "bugs": {
+    "url": "https://github.com/Polykinesis/oklch-solver/issues"
+  },
+  "keywords": [
+    "oklch",
+    "wcag",
+    "contrast",
+    "accessibility",
+    "a11y",
+    "design-tokens",
+    "dtcg",
+    "tailwind",
+    "cli"
+  ],
+  "type": "module",
+  "bin": {
+    "oklch-solver": "./dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "schema"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "dependencies": {
+    "@polykinesis/oklch-solver": "workspace:*",
+    "culori": "4.0.2",
+    "zod": "4.6.7"
+  }
+}
