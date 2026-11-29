@@ -17,7 +17,7 @@ From the `fit` JSON, `before` reads:
 "before": { "css": "oklch(0.5461 0.2152 262.88)", "l": 0.5461, "c": 0.2152, "h": 262.88, "ratio": 5.169639380421437 }
 ```
 
-So `hue` is 262.88 and `chroma` is 0.2152. The lightness 0.5461 is not used. Edit
+So `hue` is 262.88, `chroma` is 0.2152 and `lightness` is 0.5461. Edit
 `oklch-solver.json`: replace the three placeholder products with one, and tint the greys
 with the brand hue.
 
@@ -25,7 +25,9 @@ with the brand hue.
 {
   "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json",
   "neutral": { "hue": 262.88, "chroma": 0.012, "depth": 0.18 },
-  "products": [{ "key": "app", "name": "App", "hue": 262.88, "chroma": 0.2152 }],
+  "products": [
+    { "key": "app", "name": "App", "hue": 262.88, "chroma": 0.2152, "lightness": 0.5461 }
+  ],
   "semantics": [
     { "key": "success", "label": "Success", "hue": 152, "chroma": 0.13 },
     { "key": "warning", "label": "Warning", "hue": 72, "chroma": 0.11 },
@@ -55,14 +57,19 @@ Exit code 0. Standard output:
 | warning-fg | warning-bg | 4.50:1 | 4.60:1 | target 4.6:1 |
 | danger-fg | danger-bg | 4.50:1 | 4.60:1 | target 4.6:1 |
 | info-fg | info-bg | 4.50:1 | 4.60:1 | target 4.6:1 |
-| on-accent | accent-app | 4.50:1 | 4.90:1 | fixed |
-| accent-app | surface-0 | 4.50:1 | 4.60:1 | target 4.6:1 |
-| accent-app-on-muted | accent-app-muted | 4.50:1 | 6.01:1 | target 4.6:1 |
+| on-accent | accent-app | 4.50:1 | 5.16:1 | fixed |
+| accent-app | surface-0 | 4.50:1 | 4.85:1 | kept as given |
+| accent-app-on-muted | accent-app-muted | 4.50:1 | 6.35:1 | target 4.6:1 |
 | border-strong | surface-0 | 3.00:1 | 3.05:1 | target 3.05:1 |
 
 Wrote:
 - tokens/tokens.css
 ```
+
+`accent-app` is `kept as given`: the brand colour reads 4.5:1 or more on every surface and
+under white `on-accent` text, so it ships as `fit` read it, `oklch(0.5461 0.2152 262.88)`.
+Had it fallen short, the row would say `target 4.6:1` and it would have moved only as far as
+it had to.
 
 ## 3. What was written
 

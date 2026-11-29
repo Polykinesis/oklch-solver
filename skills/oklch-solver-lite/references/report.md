@@ -1,7 +1,8 @@
 # Reading the report
 
 `solve` and `audit` print the same report: one section per theme, a table, and lists of
-anything that did not pass. Paste it unchanged; the numbers are the evidence.
+anything that did not pass. Paste it unchanged; the numbers are the evidence. `check` prints
+its own, described in `check.md`.
 
 ## Heading
 
@@ -22,7 +23,7 @@ One row per foreground token, showing the pair it holds with the least margin.
 | Tightest against | The background it is closest to failing on. It is checked against all of them. |
 | Needs | The WCAG 2.2 threshold: 4.5 for text (1.4.3), 3.0 for `border-strong` (1.4.11). |
 | Achieved | The ratio as emitted. Floored to two places, so it never reads as a pass it is not. |
-| Solve | `target N:1`: solved to N, which carries headroom above Needs so a re-rounded value still passes. `fixed`: held at a designed value, such as white `on-accent`. `clamped at L x`: see below. `solve` only; `audit` has no record of how a file was made. |
+| Solve | `target N:1`: solved to N, which carries headroom above Needs so a re-rounded value still passes. `kept as given`: a product's brand colour, given with its `lightness`, which passes as it is. `fixed`: held at a designed value, such as white `on-accent`. `clamped at L x`: see below. `solve` only; `audit` has no record of how a file was made. |
 
 `text-primary` and `text-secondary` targets of 12 and 7 are not accessibility numbers.
 They separate primary from secondary from muted text by eye.

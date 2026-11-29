@@ -5,8 +5,9 @@ solved. The schema for editors is at
 `https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json`,
 and `init` puts that URL in `$schema`.
 
-The config holds hue and chroma only. Lightness is never in it: the solver chooses every
-lightness so that contrast holds.
+The config holds hues and chromas. The solver chooses every lightness so that contrast holds,
+with one exception: a product may give its brand colour's own `lightness`, which is kept where
+it already passes.
 
 ## Fields
 
@@ -20,6 +21,7 @@ lightness so that contrast holds.
 | `products[].name` | string | not empty | Shown in audit failure lines. |
 | `products[].hue` | number | 0 to 360 | The brand hue. |
 | `products[].chroma` | number | 0 to 0.4 | The brand chroma. Fitted down to sRGB if too high for a lightness. |
+| `products[].lightness` | number | 0 to 1, optional | The brand colour's own lightness, `fit`'s `before.l`. Kept as given where it reads 4.5:1 on every surface and under `on-accent`; otherwise solved from here, moving only as far as it must. |
 | `semantics[].key` | slug | | Names the tokens: `<key>-fg`, `<key>-bg`. |
 | `semantics[].label` | string | not empty | Shown in audit failure lines. |
 | `semantics[].hue` | number | 0 to 360 | Hue of the role, e.g. 152 green for success. |
@@ -38,7 +40,8 @@ naming the token.
   A chroma above 1 is rejected with a hint to divide by 1000.
 - **Hue is a number in degrees**, not a colour. A hex string in `hue` is rejected with a
   hint to read the hue with `fit` (SKILL.md, Workflow 1, step 3).
-- **Depth is 0 to 1**, not percent. Above 1 is rejected with a hint to divide by 100.
+- **Depth and lightness are 0 to 1**, not percent. Above 1 is rejected with a hint to divide
+  by 100.
 
 Errors print one per line with a path into the file:
 

@@ -152,6 +152,49 @@ describe('check --fix', () => {
     if (outcome.kind === 'unmet') expect(outcome.output).toContain('- Unread: cannot read --fg');
   });
 
+  it('leaves a translucent value alone, naming the alpha at which it would hold', async () => {
+    // White at 15% on #0a0a0a paints about 1.5:1; a border needs 3:1.
+    const css = ':root { --input: oklch(1 0 0 / 15%); --bg: #0a0a0a; }';
+    const pairs = {
+      themes: [{ name: 'dark', selector: ':root' }],
+      pairs: [{ label: 'Input', foreground: '--input', background: '--bg', kind: 'non-text' }],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    if (outcome.kind !== 'unmet') return expect.fail(outcome.kind);
+    expect(outcome.output).toMatch(
+      /- --input \(line 1\): translucent at 15%, which paints 1\.\d\d:1 on --bg for Input \(dark\), needing 3\.00:1\. check --fix does not change opacity\. At (\d+)% it would clear every background it is paired with\./,
+    );
+    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+
+    // The advice is right: at that alpha, check passes, and one point below, it does not.
+    const alpha = Number(/At (\d+)%/.exec(outcome.output)?.[1]);
+    for (const [at, kind] of [
+      [alpha, 'pass'],
+      [alpha - 1, 'unmet'],
+    ] as const) {
+      await writeFile(paths.css, css.replace('15%', `${String(at)}%`));
+      expect((await checkCommand({ ...paths, json: false })).kind).toBe(kind);
+    }
+  });
+
+  it('repairs an opaque value beside a translucent one that holds', async () => {
+    const css = ':root { --veil: rgb(0 0 0 / 80%); --link: #8ab4f8; --bg: #ffffff; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'Veil', foreground: '--veil', background: '--bg', kind: 'text' },
+        { label: 'Link', foreground: '--link', background: '--bg', kind: 'text' },
+      ],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+    expect(outcome.output).toMatch(/## Repaired 1 value\n[\s\S]*\| --link \|/);
+    const fixed = await readFile(join(dir, 'styles.fixed.css'), 'utf8');
+    expect(fixed).toContain('--veil: rgb(0 0 0 / 80%);');
+  });
+
   it('writes nothing when every pair already holds', async () => {
     const paths = await files(CSS.replace('#2f7cf6', '#0969da'));
     const outcome = await fix(paths);

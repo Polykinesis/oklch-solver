@@ -2,7 +2,7 @@ import { isInGamut } from '@polykinesis/oklch-solver';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { ConfigError } from './config.ts';
-import { parseColor, readCssColor } from './input.ts';
+import { paintOver, parseColor, readCssColor } from './input.ts';
 
 function valueOf(input: string) {
   const result = parseColor(input, '<colour>');
@@ -163,7 +163,7 @@ describe('rejections', () => {
 describe('readCssColor', () => {
   const colorOf = (text: string) => {
     const read = readCssColor(text);
-    if (read.kind === 'unreadable') return expect.fail(`${text}: ${read.reason}`);
+    if (read.kind !== 'color') return expect.fail(`${text}: ${read.kind}`);
     return read;
   };
 
@@ -185,8 +185,17 @@ describe('readCssColor', () => {
   });
 
   it.each([
-    ['#2563eb80', /translucent/],
-    ['rgb(0 0 0 / 50%)', /translucent/],
+    ['#2563eb80', 128 / 255],
+    ['rgb(0 0 0 / 50%)', 0.5],
+    ['oklch(1 0 0 / 15%)', 0.15],
+    ['hsl(0 0% 100% / 0)', 0],
+  ])('reads %s as translucent, with its alpha', (text, alpha) => {
+    const read = readCssColor(text);
+    if (read.kind !== 'translucent') return expect.fail(read.kind);
+    expect(read.alpha).toBeCloseTo(alpha, 10);
+  });
+
+  it.each([
     ['red', /only hex, oklch\(\), rgb\(\) and hsl\(\)/],
     ['transparent', /translucent|only hex/],
     ['currentColor', /not a colour/],
@@ -207,9 +216,51 @@ describe('readCssColor', () => {
   it('never throws, whatever the text', () => {
     fc.assert(
       fc.property(fc.string(), (text) => {
-        expect(['color', 'unreadable']).toContain(readCssColor(text).kind);
+        expect(['color', 'translucent', 'unreadable']).toContain(readCssColor(text).kind);
       }),
       { numRuns: 500 },
     );
+  });
+});
+
+describe('paintOver', () => {
+  const black = { l: 0, c: 0, h: 0 };
+  const white = { l: 1, c: 0, h: 0 };
+  const opaque = (text: string) => {
+    const read = readCssColor(text);
+    if (read.kind !== 'color') return expect.fail(read.kind);
+    return read.color;
+  };
+
+  it('mixes gamma-encoded sRGB by alpha, as browsers composite', () => {
+    // Half black on white paints sRGB 50% grey, not the 50% of linear light.
+    const painted = paintOver(black, 0.5, white);
+    const grey = opaque('rgb(50% 50% 50%)');
+    expect(painted.l).toBeCloseTo(grey.l, 10);
+    expect(painted.c).toBeCloseTo(0, 10);
+    // A shadcn-style dark border: white at 15% on #0a0a0a.
+    const channel = `${String((0.15 + (0.85 * 10) / 255) * 100)}%`;
+    const expected = opaque(`rgb(${channel} ${channel} ${channel})`);
+    expect(paintOver(white, 0.15, opaque('#0a0a0a')).l).toBeCloseTo(expected.l, 10);
+  });
+
+  it('paints the background at alpha 0 and the colour at alpha 1', () => {
+    const blue = opaque('#2563eb');
+    const bg = opaque('#f6f8fa');
+    const under = paintOver(blue, 0, bg);
+    const over = paintOver(blue, 1, bg);
+    for (const [got, want] of [
+      [under, bg],
+      [over, blue],
+    ] as const) {
+      expect(got.l).toBeCloseTo(want.l, 10);
+      expect(got.c).toBeCloseTo(want.c, 10);
+      expect(got.h).toBeCloseTo(want.h, 6);
+    }
+  });
+
+  it('clips a colour outside sRGB before mixing, and paints inside sRGB', () => {
+    const wide = { l: 0.9, c: 0.35, h: 150 };
+    expect(isInGamut(paintOver(wide, 0.5, white))).toBe(true);
   });
 });

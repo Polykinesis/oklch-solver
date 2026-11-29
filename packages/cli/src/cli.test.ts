@@ -8,7 +8,7 @@
  * the real public key.
  */
 import { generateKeyPairSync } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { defaultConfig } from '@polykinesis/oklch-solver';
@@ -419,6 +419,27 @@ describe("the lite skill's worked example", () => {
       .replace(/^"before": /, '');
     const result = await run(['fit', '#2563eb', '--against', '#ffffff', '--json']);
     expect(jsonOf(result.stdout, approx)['before']).toEqual(JSON.parse(quoted, approx));
+  });
+});
+
+describe("the lite skill's check example", () => {
+  // skills/oklch-solver-lite/references/example-check.md quotes check's output for the
+  // stylesheet and pairs file it shows. If either the CLI or the example changes alone, this
+  // fails, so the skill cannot teach an agent a report the CLI does not print.
+  const example = new URL(
+    '../../../skills/oklch-solver-lite/references/example-check.md',
+    import.meta.url,
+  );
+
+  it('prints exactly the report the example shows', async () => {
+    const markdown = await readFile(example, 'utf8');
+    await mkdir(at('app'), { recursive: true });
+    const css = at('app/globals.css');
+    await writeFile(css, fenced(markdown, 'css'));
+    await writeFile(at('pairs.json'), fenced(markdown, 'json'));
+    const result = await run(['check', css, at('pairs.json')]);
+    expect(result.code).toBe(1);
+    expect(result.stdout.replaceAll(css, 'app/globals.css')).toBe(fenced(markdown, ''));
   });
 });
 

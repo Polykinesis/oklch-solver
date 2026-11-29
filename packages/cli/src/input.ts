@@ -4,8 +4,8 @@
  * The library reads and emits OKLCH and nothing else. People arrive
  * with hex, so the conversion lives here, through culori, and never reaches the library.
  * `parseColor` reads two forms, hex and CSS `oklch()`, for `fit`. `readCssColor` reads the
- * wider set a stylesheet the solver did not write may hold, for `check`. Nothing is ever
- * written back as hex.
+ * wider set a stylesheet the solver did not write may hold, for `check`, and `paintOver`
+ * gives what a translucent one paints. Nothing is ever written back as hex.
  *
  * This parses; it does not judge. Whether an out-of-gamut `oklch()` is acceptable is the
  * calling command's decision, because a foreground gets its chroma fitted by the solver
@@ -17,6 +17,7 @@ import { converter, parse } from 'culori';
 import type { ConfigError, ParseResult } from './config.ts';
 
 const toOklch = converter('oklch');
+const toRgb = converter('rgb');
 
 const EXPECTED = 'a hex colour like #2563eb, or oklch() like oklch(0.55 0.2 264)';
 
@@ -70,6 +71,13 @@ export function parseColor(input: string, where: string): ParseResult<Oklch> {
 
 export type CssColorRead =
   | { readonly kind: 'color'; readonly color: Oklch; readonly outOfGamut: boolean }
+  /** `alpha` is in [0, 1). What it paints depends on what it sits on: see `paintOver`. */
+  | {
+      readonly kind: 'translucent';
+      readonly color: Oklch;
+      readonly alpha: number;
+      readonly outOfGamut: boolean;
+    }
   | { readonly kind: 'unreadable'; readonly reason: string };
 
 /** Functions a value may hold that `check` reports rather than guesses at. */
@@ -81,12 +89,13 @@ const NOT_READ: readonly (readonly [RegExp, string])[] = [
 ];
 
 /**
- * A colour as a stylesheet writes it: hex, `oklch()`, `rgb()` or `hsl()`, opaque only.
+ * A colour as a stylesheet writes it: hex, `oklch()`, `rgb()` or `hsl()`. One with alpha
+ * below 1 is read as translucent, with its alpha; the caller decides what it sits on.
  *
- * Anything else is unreadable with a reason, never guessed: named colours, translucent
- * values, the functions above, and bare channel lists such as `222 84% 5%`, which is how
- * Tailwind 3 and older shadcn themes store a colour for `hsl(var(--x))` to wrap. An
- * `oklch()` outside sRGB is read as written and flagged, since the browser clips it.
+ * Anything else is unreadable with a reason, never guessed: named colours, the functions
+ * above, and bare channel lists such as `222 84% 5%`, which is how Tailwind 3 and older
+ * shadcn themes store a colour for `hsl(var(--x))` to wrap. An `oklch()` outside sRGB is
+ * read as written and flagged, since the browser clips it.
  */
 export function readCssColor(input: string): CssColorRead {
   const text = input.trim().toLowerCase();
@@ -111,19 +120,47 @@ export function readCssColor(input: string): CssColorRead {
     const opening = form[1] ?? '';
     return unreadable(`not a valid ${opening === '#' ? 'hex colour' : `${opening})`}`);
   }
-  if (parsed.alpha !== undefined && parsed.alpha < 1) {
-    return unreadable('translucent: its contrast depends on what sits behind it');
-  }
 
   const { l, c, h } = toOklch(parsed);
   if (!Number.isFinite(l) || !Number.isFinite(c))
     return unreadable('no numeric lightness or chroma');
-  const color: Oklch = {
+  const color = asOklch(l, c, h);
+  const outOfGamut = !isInGamut(color);
+  return parsed.alpha !== undefined && parsed.alpha < 1
+    ? { kind: 'translucent', color, alpha: Math.max(0, parsed.alpha), outOfGamut }
+    : { kind: 'color', color, outOfGamut };
+}
+
+/**
+ * What the browser paints when `color` at `alpha` sits on an opaque `background`: each
+ * gamma-encoded sRGB channel mixed by alpha, source-over, as browsers composite. A colour
+ * outside sRGB is clipped first, as browsers clip it. A grey overlay, the common case,
+ * paints the same whatever space a display composites in; a chromatic one may differ
+ * slightly on a wide-gamut display.
+ */
+export function paintOver(color: Oklch, alpha: number, background: Oklch): Oklch {
+  const top = toRgb({ mode: 'oklch', ...color });
+  const under = toRgb({ mode: 'oklch', ...background });
+  const mix = (a: number, b: number): number => clamp01(a) * alpha + clamp01(b) * (1 - alpha);
+  const painted = toOklch({
+    mode: 'rgb',
+    r: mix(top.r, under.r),
+    g: mix(top.g, under.g),
+    b: mix(top.b, under.b),
+  });
+  return asOklch(painted.l, painted.c, painted.h);
+}
+
+/**
+ * culori's oklch as the library's. Achromatic colours have no hue; 0 is the library's
+ * convention. Lightness is clamped because sRGB white converts to 1.0000000000000002.
+ */
+function asOklch(l: number, c: number, h: number | undefined): Oklch {
+  return {
     l: clamp01(l),
     c: Math.max(0, c),
     h: h === undefined || !Number.isFinite(h) ? 0 : wrapHue(h),
   };
-  return { kind: 'color', color, outOfGamut: !isInGamut(color) };
 }
 
 /**

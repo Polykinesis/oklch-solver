@@ -269,14 +269,14 @@ export interface ThemeCheck {
 export interface CheckReport {
   readonly ok: boolean;
   readonly themes: readonly ThemeCheck[];
-  /** What was seen and not graded: imports, colours outside sRGB. */
+  /** What a reader should know about how rows were graded: imports, sRGB, translucency. */
   readonly notes: readonly string[];
 }
 
 function sideCell(property: string, side: SideRead): string {
   switch (side.kind) {
     case 'color':
-      return `${property} ${side.text}`;
+    case 'translucent':
     case 'unreadable':
       return `${property} ${side.text}`;
     case 'missing':
@@ -288,10 +288,27 @@ function sideCell(property: string, side: SideRead): string {
   }
 }
 
-function sideFailure(label: string, property: string, side: SideRead, theme: string): string[] {
+/** An alpha as CSS writes it: 0.15 is `15%`. */
+export const percent = (alpha: number): string => `${String(Math.round(alpha * 1000) / 10)}%`;
+
+type Role = 'foreground' | 'background';
+
+function sideFailure(
+  label: string,
+  property: string,
+  side: SideRead,
+  theme: string,
+  role: Role,
+): string[] {
   switch (side.kind) {
     case 'color':
       return [];
+    case 'translucent':
+      return role === 'foreground'
+        ? []
+        : [
+            `${label}: ${property} is translucent (${percent(side.alpha)}) in ${theme}, so what it paints depends on what shows through it, which this pair does not name. Give it opaque, or pair the colour it sits on.`,
+          ];
     case 'missing':
       return [`${label}: ${property} is not declared for ${theme}`];
     case 'unresolved':
@@ -303,12 +320,12 @@ function sideFailure(label: string, property: string, side: SideRead, theme: str
   }
 }
 
-/** Why a pair could not be graded in one theme: one line per side that is not a colour. */
+/** Why a pair could not be graded in one theme: one line per side that cannot be graded. */
 export function readFailures(entry: GradedPair, theme: string): string[] {
   const { label, foreground, background } = entry.pair;
   return [
-    ...sideFailure(label, foreground, entry.foreground, theme),
-    ...sideFailure(label, background, entry.background, theme),
+    ...sideFailure(label, foreground, entry.foreground, theme, 'foreground'),
+    ...sideFailure(label, background, entry.background, theme, 'background'),
   ];
 }
 
@@ -335,6 +352,11 @@ export function buildCheckReport(graded: Graded): CheckReport {
             `${property} in ${theme.name} is oklch() outside sRGB. It is graded as written; the browser clips it, so the painted ratio may differ.`,
           );
         }
+      }
+      if (entry.foreground.kind === 'translucent') {
+        notes.add(
+          `${entry.pair.foreground} in ${theme.name} is translucent (${percent(entry.foreground.alpha)}). Each pair grades it as painted on that pair's background${entry.foreground.outOfGamut ? ', clipped to sRGB first as the browser clips it' : ''}.`,
+        );
       }
     }
     return {

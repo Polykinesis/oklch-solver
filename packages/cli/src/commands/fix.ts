@@ -9,6 +9,8 @@
  *   plus the same headroom `fit` uses, keeping its hue and as much chroma as sRGB allows.
  * - Backgrounds never move. A value that is also another pair's background is graded
  *   again after the move, with the rest of the copy.
+ * - Opacity never moves. A translucent value is graded as painted, as `check` grades it;
+ *   one that fails is a conflict, named with the lowest alpha at which it would hold.
  * - The copy is the source with only those values replaced, written as `oklch()`, under a
  *   one-line header. It is graded by the same code as `check`, and written only if every
  *   pair then holds; otherwise nothing is written and each conflict is named (exit 1), as
@@ -22,9 +24,16 @@ import type { Mode, Oklch } from '@polykinesis/oklch-solver';
 import { fitColor, formatOklch, relativeLuminance, solve } from '@polykinesis/oklch-solver';
 import type { Declaration } from 'postcss';
 import type { ConfigError } from '../config.ts';
-import { buildCheckReport, checkMarkdown, ratio, readFailures, reportJson } from '../report.ts';
-import type { GradedPair } from './check.ts';
-import { gradeCss, holds, loadCheckInputs } from './check.ts';
+import {
+  buildCheckReport,
+  checkMarkdown,
+  percent,
+  ratio,
+  readFailures,
+  reportJson,
+} from '../report.ts';
+import type { GradedPair, SideRead } from './check.ts';
+import { contrast, gradeCss, holds, loadCheckInputs } from './check.ts';
 import type { CommandOutcome } from './shared.ts';
 import { HEADROOM, MAX_RATIO, errorCode, fsError, gradeEmitted, invalid } from './shared.ts';
 
@@ -92,8 +101,10 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
 
   const groups = new Map<Declaration, GradedPair[]>();
   for (const entry of graded.value.pairs) {
-    if (entry.foreground.kind !== 'color' || entry.background.kind !== 'color') continue;
-    const node = entry.foreground.holder.node;
+    const { foreground } = entry;
+    if (foreground.kind !== 'color' && foreground.kind !== 'translucent') continue;
+    if (entry.background.kind !== 'color') continue;
+    const node = foreground.holder.node;
     groups.set(node, [...(groups.get(node) ?? []), entry]);
   }
 
@@ -101,9 +112,9 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
   const planned: [Declaration, Oklch][] = [];
   for (const [node, entries] of groups) {
     if (entries.every(holds)) continue;
-    const [first] = entries;
-    if (first?.foreground.kind !== 'color') continue;
-    const line = first.foreground.holder.line;
+    const foreground = entries[0]?.foreground;
+    if (foreground?.kind !== 'color' && foreground?.kind !== 'translucent') continue;
+    const line = foreground.holder.line;
     const name = `${node.prop} (line ${String(line)})`;
     const texts = new Set(entries.map((entry) => colorText(entry)));
     if (texts.size > 1) {
@@ -112,7 +123,11 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
       );
       continue;
     }
-    const repaired = repair(first.foreground.color, entries);
+    if (foreground.kind === 'translucent') {
+      problems.push(translucentConflict(name, foreground, entries, where));
+      continue;
+    }
+    const repaired = repair(foreground.color, entries);
     if (repaired === undefined) {
       problems.push(
         `${name}: no lightness clears every background it is paired with (${[...new Set(entries.map((entry) => entry.pair.background))].join(', ')}). Pair it with fewer backgrounds, or change its hue.`,
@@ -123,7 +138,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
     changes.push({
       property: node.prop,
       line,
-      before: first.foreground.text,
+      before: foreground.text,
       after: formatOklch(repaired),
       tightest: Math.min(...entries.map((entry) => backgroundRatio(repaired, entry))),
     });
@@ -193,7 +208,42 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
 }
 
 function colorText(entry: GradedPair): string {
-  return entry.foreground.kind === 'color' ? entry.foreground.text : '';
+  const { foreground } = entry;
+  return foreground.kind === 'color' || foreground.kind === 'translucent' ? foreground.text : '';
+}
+
+/**
+ * Why a translucent value is left as it is, with the tightest pair it fails and the lowest
+ * whole-percent alpha at which every pair it is in would hold, if there is one.
+ */
+function translucentConflict(
+  name: string,
+  foreground: Extract<SideRead, { kind: 'translucent' }>,
+  entries: readonly GradedPair[],
+  where: (entry: GradedPair) => string,
+): string {
+  const failing = entries.filter((entry) => !holds(entry));
+  const worst = [...failing].sort((a, b) => (a.achieved ?? 0) - (b.achieved ?? 0))[0];
+  const fails =
+    worst === undefined
+      ? ''
+      : `, which paints ${ratio(worst.achieved ?? 0)} on ${worst.pair.background} for ${where(worst)}, needing ${ratio(worst.pair.required)}`;
+  const alpha = Array.from({ length: 101 }, (_, n) => n / 100)
+    .filter((candidate) => candidate > foreground.alpha)
+    .find((candidate) =>
+      entries.every(
+        (entry) =>
+          (contrast({ ...foreground, alpha: candidate }, entry.background) ?? 0) >=
+          entry.pair.required,
+      ),
+    );
+  const advice =
+    alpha === undefined
+      ? 'No opacity of this colour clears every background it is paired with; give an opaque colour and check --fix can solve it.'
+      : alpha === 1
+        ? 'It clears every background it is paired with only when opaque; give an opaque colour and check --fix can solve it.'
+        : `At ${percent(alpha)} it would clear every background it is paired with.`;
+  return `${name}: translucent at ${percent(foreground.alpha)}${fails}. check --fix does not change opacity. ${advice}`;
 }
 
 function backgroundRatio(color: Oklch, entry: GradedPair): number {

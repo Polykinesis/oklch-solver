@@ -7,6 +7,10 @@
  * is a failing row with the reason, never a skipped one. Exit 0 when every pair holds, 1
  * when any does not, 2 for input it cannot use.
  *
+ * A translucent foreground is graded as painted on its pair's background, which is what
+ * shows through it there. A translucent background is not graded: what shows through it
+ * is not in the pair, so the row fails and says so.
+ *
  * `audit` stays strict and separate: it proves a solver-written file is untouched. This
  * grades anything, against pairs the user declares.
  */
@@ -15,7 +19,7 @@ import { auditContrast } from '@polykinesis/oklch-solver';
 import type { ConfigError, ParseResult } from '../config.ts';
 import type { CssRead, Declared } from '../css-read.ts';
 import { readCss, resolve } from '../css-read.ts';
-import { readCssColor } from '../input.ts';
+import { paintOver, readCssColor } from '../input.ts';
 import type { Pair, PairsFile, Theme } from '../pairs.ts';
 import { buildCheckReport, checkMarkdown, reportJson } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
@@ -36,6 +40,14 @@ export type SideRead =
       readonly outOfGamut: boolean;
       readonly holder: Declared;
     }
+  | {
+      readonly kind: 'translucent';
+      readonly text: string;
+      readonly color: Oklch;
+      readonly alpha: number;
+      readonly outOfGamut: boolean;
+      readonly holder: Declared;
+    }
   | { readonly kind: 'missing' }
   | { readonly kind: 'unresolved'; readonly name: string }
   | { readonly kind: 'cycle'; readonly chain: readonly string[] }
@@ -47,7 +59,10 @@ export interface GradedPair {
   readonly theme: number;
   readonly foreground: SideRead;
   readonly background: SideRead;
-  /** The audit's contrast, when both sides read as colours. */
+  /**
+   * The audit's contrast, when the background reads as an opaque colour and the foreground
+   * as a colour, translucent ones as painted on that background.
+   */
   readonly achieved: number | null;
 }
 
@@ -69,33 +84,34 @@ export function gradeCss(css: string, file: string, pairs: PairsFile): ParseResu
   const side = (theme: number, property: string): SideRead => {
     const resolved = resolve(read.value, theme, property);
     if (resolved.kind !== 'value') return resolved;
-    const color = readCssColor(resolved.text);
-    return color.kind === 'color'
-      ? {
-          kind: 'color',
-          text: resolved.text.trim(),
-          color: color.color,
-          outOfGamut: color.outOfGamut,
-          holder: resolved.holder,
-        }
-      : { kind: 'unreadable', text: resolved.text.trim(), reason: color.reason };
+    const text = resolved.text.trim();
+    const color = readCssColor(text);
+    if (color.kind === 'unreadable') return { kind: 'unreadable', text, reason: color.reason };
+    return { ...color, text, holder: resolved.holder };
   };
 
   const graded = pairs.themes.flatMap((_, theme) =>
     pairs.pairs.map((pair): GradedPair => {
       const foreground = side(theme, pair.foreground);
       const background = side(theme, pair.background);
-      const achieved =
-        foreground.kind === 'color' && background.kind === 'color'
-          ? auditContrast(foreground.color, background.color)
-          : null;
-      return { pair, theme, foreground, background, achieved };
+      return { pair, theme, foreground, background, achieved: contrast(foreground, background) };
     }),
   );
   return {
     kind: 'valid',
     value: { file, read: read.value, themes: pairs.themes, pairs: graded },
   };
+}
+
+/** What `foreground` paints on `background`, as the audit grades it, or null. */
+export function contrast(foreground: SideRead, background: SideRead): number | null {
+  if (background.kind !== 'color') return null;
+  if (foreground.kind === 'color') return auditContrast(foreground.color, background.color);
+  if (foreground.kind === 'translucent') {
+    const painted = paintOver(foreground.color, foreground.alpha, background.color);
+    return auditContrast(painted, background.color);
+  }
+  return null;
 }
 
 /** Both files read, or every error from either. */

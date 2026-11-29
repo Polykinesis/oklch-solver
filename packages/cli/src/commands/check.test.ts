@@ -141,6 +141,42 @@ describe('gradeCss', () => {
     ]);
   });
 
+  it('grades a translucent foreground as painted on each pair’s background', () => {
+    // Black at 50% on white paints sRGB 50% grey; on #808080 it paints #404040.
+    const css = `:root {
+  --veil: rgb(0 0 0 / 50%);
+  --grey: rgb(50% 50% 50%);
+  --white: #ffffff;
+  --mid: rgb(50% 50% 50%);
+}`;
+    const graded = grade(css, {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'Veil', foreground: '--veil', background: '--white', kind: 'non-text' },
+        { label: 'Grey', foreground: '--grey', background: '--white', kind: 'non-text' },
+        { label: 'Veil on mid', foreground: '--veil', background: '--mid', kind: 'non-text' },
+      ],
+    });
+    const [veil, grey, onMid] = graded.pairs;
+    expect(veil?.achieved).toBeCloseTo(grey?.achieved ?? 0, 10);
+    expect(holds(veil ?? expect.fail())).toBe(true);
+    expect(onMid?.achieved).toBeLessThan(3);
+    expect(buildCheckReport(graded).notes).toEqual([
+      "--veil in light is translucent (50%). Each pair grades it as painted on that pair's background.",
+    ]);
+  });
+
+  it('fails a translucent background, since what shows through it is not in the pair', () => {
+    const graded = grade(':root { --fg: #000000; --wash: rgb(255 255 255 / 40%); }', {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [{ label: 'Text', foreground: '--fg', background: '--wash', kind: 'text' }],
+    });
+    expect(graded.pairs[0]?.achieved).toBeNull();
+    expect(buildCheckReport(graded).themes[0]?.failureLines).toEqual([
+      'Text: --wash is translucent (40%) in light, so what it paints depends on what shows through it, which this pair does not name. Give it opaque, or pair the colour it sits on.',
+    ]);
+  });
+
   it('reads a Tailwind v4 @theme block', () => {
     const graded = grade(
       '@theme inline { --color-bg: oklch(1 0 0); --color-fg: oklch(0.2 0 0); }',
