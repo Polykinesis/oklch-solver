@@ -1,11 +1,11 @@
 # oklch-solver
 
+[![oklch-solver demo: keep the hue, solve the lightness](https://raw.githubusercontent.com/Polykinesis/oklch-solver/main/.github/assets/poster.png)](https://github.com/user-attachments/assets/f23ca788-cad3-4192-bfcb-0b121fe81db0)
+
 Accessible colour palettes, solved rather than guessed. Give it the hue and chroma of each brand
 colour; it computes the lightness of every token so each text, accent and border pair passes
 WCAG 2.2 AA, writes them as CSS custom properties, then re-reads the file and proves it in a
 report you can paste into a pull request.
-
-<!-- video: paste the GitHub attachment URL for oklch-solver-colour-solved.mp4 on its own line here -->
 
 ## Why it's useful
 
