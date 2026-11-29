@@ -152,29 +152,67 @@ describe('check --fix', () => {
     if (outcome.kind === 'unmet') expect(outcome.output).toContain('- Unread: cannot read --fg');
   });
 
-  it('leaves a translucent value alone, naming the alpha at which it would hold', async () => {
-    // White at 15% on #0a0a0a paints about 1.5:1; a border needs 3:1.
-    const css = ':root { --input: oklch(1 0 0 / 15%); --bg: #0a0a0a; }';
+  it('raises a translucent value’s alpha, keeping its colour', async () => {
+    // White at 15% on oklch(0.145 0 0) paints 1.47:1; a border needs 3:1, and the repair
+    // aims for 3.1. culori, independently: 3.02:1 at 34%, 3.14:1 at 35%.
+    const css = ':root { --input: oklch(1 0 0 / 15%); --bg: oklch(0.145 0 0); }';
     const pairs = {
       themes: [{ name: 'dark', selector: ':root' }],
       pairs: [{ label: 'Input', foreground: '--input', background: '--bg', kind: 'non-text' }],
     };
     const paths = await files(css, pairs);
     const outcome = await fix(paths);
-    if (outcome.kind !== 'unmet') return expect.fail(outcome.kind);
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
     expect(outcome.output).toMatch(
-      /- --input \(line 1\): translucent at 15%, which paints 1\.\d\d:1 on --bg for Input \(dark\), needing 3\.00:1\. check --fix does not change opacity\. At (\d+)% it would clear every background it is paired with\./,
+      /\| --input \| 1 \| oklch\(1 0 0 \/ 15%\) \| oklch\(1 0 0 \/ 35%\) \| 3\.13:1 \|/,
     );
-    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+    const copy = join(dir, 'styles.fixed.css');
+    expect(await readFile(copy, 'utf8')).toContain('--input: oklch(1 0 0 / 35%);');
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+  });
 
-    // The advice is right: at that alpha, check passes, and one point below, it does not.
-    const alpha = Number(/At (\d+)%/.exec(outcome.output)?.[1]);
-    for (const [at, kind] of [
-      [alpha, 'pass'],
-      [alpha - 1, 'unmet'],
+  it('takes an alpha that clears the ratio but not the headroom, as fit takes a bound', async () => {
+    // #757575 at 99% paints about 4.52:1 on white and at 98% about 4.43:1, so no alpha
+    // below opaque reaches 4.6: the search falls back to the ratio alone, and takes 99%.
+    const css = ':root { --text: rgb(117 117 117 / 50%); --bg: #ffffff; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [{ label: 'Text', foreground: '--text', background: '--bg', kind: 'text' }],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+    const after =
+      /\| --text \| 1 \| rgb\(117 117 117 \/ 50%\) \| (oklch\([^)]*\)) \| ([\d.]+):1 \|/.exec(
+        outcome.output,
+      );
+    expect(after?.[1]).toMatch(/ \/ 99%\)$/);
+    expect(Number(after?.[2])).toBeGreaterThanOrEqual(4.5);
+    expect(Number(after?.[2])).toBeLessThan(4.6);
+    const copy = join(dir, 'styles.fixed.css');
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+  });
+
+  it('names a translucent value no alpha below opaque can repair, and writes nothing', async () => {
+    // #767676 at 99% paints #777777, 4.48:1 on white: only opaque clears 4.5.
+    const onlyOpaque = ':root { --text: rgb(118 118 118 / 50%); --bg: #ffffff; }';
+    // Mid grey misses 4.5 on white even opaque.
+    const never = ':root { --text: rgb(128 128 128 / 50%); --bg: #ffffff; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [{ label: 'Text', foreground: '--text', background: '--bg', kind: 'text' }],
+    };
+    for (const [css, advice] of [
+      [onlyOpaque, 'No alpha below opaque clears every background it is paired with'],
+      [never, 'No opacity of this colour clears every background it is paired with'],
     ] as const) {
-      await writeFile(paths.css, css.replace('15%', `${String(at)}%`));
-      expect((await checkCommand({ ...paths, json: false })).kind).toBe(kind);
+      const outcome = await fix(await files(css, pairs));
+      if (outcome.kind !== 'unmet') return expect.fail(outcome.kind);
+      expect(outcome.output).toMatch(
+        /- --text \(line 1\): translucent at 50%, which paints [\d.]+:1 on --bg for Text \(light\), needing 4\.50:1\./,
+      );
+      expect(outcome.output).toContain(advice);
+      expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
     }
   });
 

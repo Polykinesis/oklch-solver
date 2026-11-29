@@ -473,14 +473,16 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
     return writeConfig('oklch-solver.json', { ...defaultConfig, ...changes, ...extra });
   }
 
-  it('Workflow 1: reads hue and chroma off the brand colour, then solves both themes', async () => {
+  it('Workflow 1: reads the brand colour, then solves both themes', async () => {
     const markdown = await readFile(skill, 'utf8');
     const Changes = z.object({
-      products: z.tuple([z.object({ hue: z.number(), chroma: z.number() })]),
+      products: z.tuple([z.object({ hue: z.number(), chroma: z.number(), lightness: z.number() })]),
     });
     const [product] = Changes.parse(jsonOf(fenced(markdown, 'json example-config'))).products;
     const read = await paid(['fit', '#2563eb', '--against', '#ffffff', '--json']);
-    expect(jsonOf(read.stdout)).toMatchObject({ before: { h: product.hue, c: product.chroma } });
+    expect(jsonOf(read.stdout)).toMatchObject({
+      before: { h: product.hue, c: product.chroma, l: product.lightness },
+    });
 
     const config = await exampleConfig(markdown);
     const out = at('tokens');
@@ -488,6 +490,18 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
     const result = await paid(args);
     expect(result.code).toBe(0);
     expectExcerpt(result.stdout.replaceAll(out, 'tokens'), fenced(markdown, 'text example-solve'));
+  });
+
+  it('shadcn/ui: the preset solves, and its file says what to delete', async () => {
+    const markdown = await readFile(skill, 'utf8');
+    const config = await exampleConfig(markdown, jsonOf(fenced(markdown, 'json example-shadcn')));
+    const out = at('tokens');
+    const args = ['solve', config, '--mode', 'both', '--format', 'css,tailwind', '--out', out];
+    expect((await paid(args)).code).toBe(0);
+    const tailwind = await readFile(join(out, 'tokens.tailwind.css'), 'utf8');
+    expect(tailwind).toContain('delete the colour variables in its');
+    expect(tailwind.match(/--primary: var\(--accent-app\);/g)).toHaveLength(2);
+    expect(await readFile(join(out, 'tokens.css'), 'utf8')).toContain('.dark {');
   });
 
   it('Workflow 2: fits one colour against a background', async () => {
@@ -514,6 +528,30 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
     const result = await paid(['audit', css, config]);
     expect(result.code).toBe(1);
     expectExcerpt(result.stdout, fenced(markdown, 'text example-audit'));
+  });
+
+  it('Workflow 5: checks a shadcn theme, then repairs it into a copy', async () => {
+    // The stylesheet is the lite skill's check example, which is public; the pairs are the
+    // paid skill's own.
+    const markdown = await readFile(skill, 'utf8');
+    const lite = await readFile(
+      new URL('../../../skills/oklch-solver-lite/references/example-check.md', import.meta.url),
+      'utf8',
+    );
+    await mkdir(at('app'), { recursive: true });
+    const css = at('app/globals.css');
+    await writeFile(css, fenced(lite, 'css'));
+    await writeFile(at('pairs.json'), fenced(markdown, 'json example-pairs'));
+    const path = (text: string) => text.replaceAll(at('app/'), 'app/');
+
+    const checked = await paid(['check', css, at('pairs.json')]);
+    expect(checked.code).toBe(1);
+    expectExcerpt(path(checked.stdout), fenced(markdown, 'text example-check'));
+
+    const fixed = await paid(['check', css, at('pairs.json'), '--fix']);
+    expect(fixed.code).toBe(0);
+    expectExcerpt(path(fixed.stdout), fenced(markdown, 'text example-fix'));
+    expect(await readFile(css, 'utf8')).toBe(fenced(lite, 'css'));
   });
 
   it('Workflow 4: a too-light dark page fails only dark, and nothing is written', async () => {

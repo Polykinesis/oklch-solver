@@ -8,7 +8,7 @@
     {
       "name": "oklch-solver-lite",
       "source": "./",
-      "description": "Solve a light theme of CSS colour tokens from brand colours so every pair passes WCAG 2.2 contrast, and audit a tokens.css."
+      "description": "Solve a light theme of CSS colour tokens from brand colours so every pair passes WCAG 2.2 contrast, audit a tokens.css, and check the colour pairs of any stylesheet."
     }
   ]
 }
