@@ -4,9 +4,17 @@
 import type { KeyObject } from 'node:crypto';
 import { generateKeyPairSync } from 'node:crypto';
 import fc from 'fast-check';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { KeyContext, KeyPayload } from './key.ts';
-import { KEY_PRODUCT, PUBLIC_KEY, checkKey, describeKey, signKey } from './key.ts';
+import {
+  DEFAULT_KEY_CONTEXT,
+  KEY_PRODUCT,
+  PUBLIC_KEY,
+  checkKey,
+  describeKey,
+  signKey,
+} from './key.ts';
+import { RELEASED } from './release.ts';
 
 function keypair(): { publicKey: string; privateKey: KeyObject } {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
@@ -18,8 +26,9 @@ function keypair(): { publicKey: string; privateKey: KeyObject } {
 const ours = keypair();
 const theirs = keypair();
 const payload: KeyPayload = { v: 1, product: KEY_PRODUCT, exp: '2027-02-28' };
-const at = (iso: string): KeyContext => ({ publicKey: ours.publicKey, now: () => new Date(iso) });
-const ON_TIME = at('2027-01-15T12:00:00Z');
+/** A CLI released on `released`, checking keys against our throwaway public key. */
+const releasedOn = (released: string): KeyContext => ({ publicKey: ours.publicKey, released });
+const ON_TIME = releasedOn('2027-01-15');
 
 describe('checkKey', () => {
   it('accepts a key it signed', () => {
@@ -29,13 +38,39 @@ describe('checkKey', () => {
     });
   });
 
-  it('works through the whole of the last day, UTC, and not a moment after', () => {
+  it('covers a CLI released on its exp, and not one released the day after', () => {
     const key = signKey(payload, ours.privateKey);
-    expect(checkKey(key, at('2027-02-28T23:59:59.999Z')).kind).toBe('valid');
-    expect(checkKey(key, at('2027-03-01T00:00:00Z'))).toEqual({
-      kind: 'expired',
+    expect(checkKey(key, releasedOn('2027-02-28')).kind).toBe('valid');
+    expect(checkKey(key, releasedOn('2027-03-01'))).toEqual({
+      kind: 'outdated',
       exp: '2027-02-28',
+      released: '2027-03-01',
     });
+  });
+
+  it('covers every older release, however old', () => {
+    const key = signKey(payload, ours.privateKey);
+    expect(checkKey(key, releasedOn('2020-01-01')).kind).toBe('valid');
+  });
+
+  it('never reads the clock: a covered CLI keeps working years after the key was issued', () => {
+    const key = signKey(payload, ours.privateKey);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2099-06-01T00:00:00Z'));
+      expect(checkKey(key, ON_TIME).kind).toBe('valid');
+      vi.setSystemTime(new Date('1990-06-01T00:00:00Z'));
+      expect(checkKey(key, releasedOn('2027-03-01')).kind).toBe('outdated');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails closed on a release date that is not a real date', () => {
+    const key = signKey(payload, ours.privateKey);
+    for (const released of ['', '2027-02-30', 'today', '2027-1-15']) {
+      expect(checkKey(key, releasedOn(released)).kind).toBe('outdated');
+    }
   });
 
   it('reports no key as missing, before anything else', () => {
@@ -107,13 +142,34 @@ describe('describeKey', () => {
       { kind: 'bad-signature' },
       { kind: 'unknown-version', version: '2' },
       { kind: 'wrong-product', product: 'x' },
-      { kind: 'expired', exp: '2027-02-28' },
+      { kind: 'outdated', exp: '2027-02-28', released: '2027-03-01' },
       { kind: 'no-public-key' },
     ] as const) {
       const { got, hint } = describeKey(check);
       expect(got.length).toBeGreaterThan(0);
       expect(hint.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('the outdated message', () => {
+  it('names both dates, so the buyer can see which side is newer', () => {
+    const { got, hint } = describeKey({
+      kind: 'outdated',
+      exp: '2027-02-28',
+      released: '2027-03-01',
+    });
+    expect(got).toContain('2027-02-28');
+    expect(got).toContain('2027-03-01');
+    expect(hint).toMatch(/version the paid skill pins/);
+  });
+});
+
+describe('the shipped release date', () => {
+  it('is a real YYYY-MM-DD date, and the default context carries it', () => {
+    expect(RELEASED).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(new Date(`${RELEASED}T00:00:00Z`).toISOString().startsWith(RELEASED)).toBe(true);
+    expect(DEFAULT_KEY_CONTEXT.released).toBe(RELEASED);
   });
 });
 

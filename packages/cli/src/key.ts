@@ -6,12 +6,13 @@
  * covers the payload's base64url text. The CLI holds only the public key and checks
  * offline: no network, no environment, no file.
  *
- * This is a deterrent, not a lock. The CLI is MIT and readable, so anyone can remove the
- * check; a key can be shared until it expires; the library needs no key at all; and an
- * expired key works on a machine whose clock is set back. All accepted.
+ * A key covers every CLI released on or before its `exp`. The CLI compares that with its
+ * own release date (release.ts) and never reads the clock, so a version that worked for a
+ * buyer keeps working, whatever the date and whatever happens to the listing.
  */
 import type { KeyObject } from 'node:crypto';
 import { createPublicKey, sign, verify } from 'node:crypto';
+import { RELEASED } from './release.ts';
 
 export const KEY_PRODUCT = 'oklch-solver';
 export const KEY_VERSION = 1;
@@ -28,17 +29,20 @@ export const PUBLIC_KEY: string | undefined = 'UyYmXCK72VzhvgZSIuGxTErdWqO-HPwIg
 export interface KeyPayload {
   readonly v: number;
   readonly product: string;
-  /** Last day the key works, UTC. */
+  /** The last CLI release date the key covers, UTC. */
   readonly exp: string;
 }
 
-/** What `run` needs to check a key. Injected so tests use a throwaway keypair and a fixed clock. */
+/**
+ * What `run` needs to check a key. Injected so tests use a throwaway keypair and their own
+ * release date. `released` is a `YYYY-MM-DD` date, UTC.
+ */
 export interface KeyContext {
   readonly publicKey: string | undefined;
-  readonly now: () => Date;
+  readonly released: string;
 }
 
-export const DEFAULT_KEY_CONTEXT: KeyContext = { publicKey: PUBLIC_KEY, now: () => new Date() };
+export const DEFAULT_KEY_CONTEXT: KeyContext = { publicKey: PUBLIC_KEY, released: RELEASED };
 
 export type KeyCheck =
   | { readonly kind: 'valid'; readonly exp: string }
@@ -47,12 +51,12 @@ export type KeyCheck =
   | { readonly kind: 'bad-signature' }
   | { readonly kind: 'unknown-version'; readonly version: string }
   | { readonly kind: 'wrong-product'; readonly product: string }
-  | { readonly kind: 'expired'; readonly exp: string }
+  /** The key's `exp` is before this CLI's release date: it covers older releases only. */
+  | { readonly kind: 'outdated'; readonly exp: string; readonly released: string }
   | { readonly kind: 'no-public-key' };
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const DAY_MS = 86_400_000;
 
 export function checkKey(key: string | undefined, context: KeyContext): KeyCheck {
   if (key === undefined) return { kind: 'missing' };
@@ -89,9 +93,14 @@ export function checkKey(key: string | undefined, context: KeyContext): KeyCheck
   if (payload.v !== KEY_VERSION) return { kind: 'unknown-version', version: String(payload.v) };
   if (payload.product !== KEY_PRODUCT) return { kind: 'wrong-product', product: payload.product };
 
-  const lastDay = dayStart(payload.exp);
-  if (lastDay === undefined) return { kind: 'malformed' };
-  if (context.now().getTime() >= lastDay + DAY_MS) return { kind: 'expired', exp: payload.exp };
+  const lastRelease = dayStart(payload.exp);
+  if (lastRelease === undefined) return { kind: 'malformed' };
+  // A release date that is not a real date fails closed: no key covers it. `version.ts
+  // check` refuses to let one ship, so a buyer never sees this.
+  const released = dayStart(context.released);
+  if (released === undefined || lastRelease < released) {
+    return { kind: 'outdated', exp: payload.exp, released: context.released };
+  }
   return { kind: 'valid', exp: payload.exp };
 }
 
@@ -153,8 +162,11 @@ export function describeKey(check: Exclude<KeyCheck, { kind: 'valid' }>): {
       };
     case 'wrong-product':
       return { got: `a key for ${JSON.stringify(check.product)}`, hint: reload };
-    case 'expired':
-      return { got: `a key that expired after ${check.exp}`, hint: reload };
+    case 'outdated':
+      return {
+        got: `a key for CLI releases through ${check.exp}, but this CLI was released ${check.released}`,
+        hint: 'Use the CLI version the paid skill pins, or reload the skill for a newer key.',
+      };
     case 'no-public-key':
       return {
         got: 'a key this build cannot check',

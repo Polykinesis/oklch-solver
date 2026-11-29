@@ -4,8 +4,8 @@
  * `fit` is checked against culori's WCAG contrast as an outside oracle: a third
  * implementation, sharing no code with either the solver or the audit.
  *
- * Paid features run against a throwaway keypair made per run and a fixed clock, never the
- * real public key.
+ * Paid features run against a throwaway keypair made per run and a fixed release date, never
+ * the real public key.
  */
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -33,10 +33,11 @@ const at = (name: string) => join(dir, name);
 const keys = generateKeyPairSync('ed25519');
 const CONTEXT: KeyContext = {
   publicKey: keys.publicKey.export({ format: 'jwk' }).x,
-  now: () => new Date('2027-01-15T12:00:00Z'),
+  released: '2027-01-15',
 };
 const KEY = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-02-28' }, keys.privateKey);
-const EXPIRED = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-01-14' }, keys.privateKey);
+/** Signed by us, but for releases up to the day before this CLI's. */
+const OUTDATED = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-01-14' }, keys.privateKey);
 
 /** A run with the paid key. */
 const paid = (args: readonly string[]) => run([...args, '--key', KEY], CONTEXT);
@@ -553,10 +554,16 @@ describe('the key', () => {
     expectResult(result, 4, 'stderr', '--format: got "tailwind,dtcg" without --key');
   });
 
-  it('says why a key is refused: expired, or not ours', async () => {
+  it('says why a key is refused: outdated, naming both dates, or not ours', async () => {
     const config = await writeConfig('c.json', defaultConfig);
-    const expired = await run(['solve', config, '--mode', 'both', '--key', EXPIRED], CONTEXT);
-    expectResult(expired, 4, 'stderr', 'a key that expired after 2027-01-14');
+    const outdated = await run(['solve', config, '--mode', 'both', '--key', OUTDATED], CONTEXT);
+    expectResult(
+      outdated,
+      4,
+      'stderr',
+      'a key for CLI releases through 2027-01-14, but this CLI was released 2027-01-15',
+    );
+    expect(outdated.stderr).toContain('Use the CLI version the paid skill pins');
     const forged = await run(['solve', config, '--mode', 'both', '--key', `${KEY}x`], CONTEXT);
     expectResult(forged, 4, 'stderr', 'not signed by Polykinesis');
   });
@@ -577,9 +584,9 @@ describe('the key', () => {
     expect(jsonOf(result.stdout)).toMatchObject({ ok: false });
   });
 
-  it('accepts and ignores a key, even an expired one, where nothing paid is asked', async () => {
+  it('accepts and ignores a key, even an outdated one, where nothing paid is asked', async () => {
     const config = await writeConfig('c.json', defaultConfig);
-    expect((await run(['solve', config, '--key', EXPIRED], CONTEXT)).code).toBe(0);
+    expect((await run(['solve', config, '--key', OUTDATED], CONTEXT)).code).toBe(0);
     expect((await paid(['init', at('new.json')])).code).toBe(0);
     await paid(['solve', config, '--mode', 'both', '--out', at('out')]);
     // audit grades both themes for anyone: a buyer's file can be checked without a key.
@@ -658,14 +665,14 @@ describe('the key', () => {
       await paid(['fit', '#60a5fa', '--against', '#ffffff']),
       await paid(['fit', '#60a5fa', '--against', '#ffffff', '--json']),
       await paid(['init', at('new.json')]),
-      await run(['solve', config, '--mode', 'both', '--key', EXPIRED], CONTEXT),
-      await run(['fit', '#60a5fa', '--against', '#ffffff', '--key', EXPIRED, '--json'], CONTEXT),
+      await run(['solve', config, '--mode', 'both', '--key', OUTDATED], CONTEXT),
+      await run(['fit', '#60a5fa', '--against', '#ffffff', '--key', OUTDATED, '--json'], CONTEXT),
     ];
     const written = await filesUnder(dir);
     expect(written.length).toBeGreaterThan(3);
     for (const text of [...runs.flatMap((r) => [r.stdout, r.stderr]), ...written]) {
       expect(text).not.toContain(signatureOf(KEY));
-      expect(text).not.toContain(signatureOf(EXPIRED));
+      expect(text).not.toContain(signatureOf(OUTDATED));
     }
   });
 
@@ -695,7 +702,10 @@ describe('the key', () => {
   });
 
   it('refuses fit with a bad key rather than falling back to reading', async () => {
-    const result = await run(['fit', '#2f7cf6', '--against', '#ffffff', '--key', EXPIRED], CONTEXT);
-    expectResult(result, 4, 'stderr', 'expired');
+    const result = await run(
+      ['fit', '#2f7cf6', '--against', '#ffffff', '--key', OUTDATED],
+      CONTEXT,
+    );
+    expectResult(result, 4, 'stderr', 'releases through 2027-01-14');
   });
 });

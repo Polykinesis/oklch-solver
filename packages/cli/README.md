@@ -184,7 +184,7 @@ is what happens to a saturated colour pushed towards white or black.
 | `1` | The input was valid and at least one constraint does not hold. | A `solve` with an Unmet or Clamped token (nothing written), an `audit` with failures, a `clamped` fit. |
 | `2` | The input could not be used. | Bad config, unknown option, missing argument, unreadable file, `--out` on an existing file, `init` on an existing path, custom properties outside the two blocks `audit` reads. Each error prints `path`, what was got, what was expected, and often a hint. |
 | `3` | A bug in this tool. | Any uncaught error. Exists so a crash is never mistaken for exit 1. Please report it. |
-| `4` | A paid feature was asked for without a valid key. | `solve --mode dark` or `both`, `--format tailwind` or `dtcg`, or `fit --key` with a key that is malformed, not signed by Polykinesis, for another product, of a newer version, or expired. |
+| `4` | A paid feature was asked for without a valid key. | `solve --mode dark` or `both`, `--format tailwind` or `dtcg`, or `fit --key` with a key that is malformed, not signed by Polykinesis, for another product, of a newer version, or outdated: its date is before this CLI's release date. A key covers every CLI released on or before its date. |
 
 Exit 2 and 4 errors go to stderr, one per line, unless `--json` is set, in which case they are
 the JSON object on stdout:

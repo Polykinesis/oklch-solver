@@ -56,7 +56,8 @@ Usage:
   --key <key>                              Any command: unlocks the paid features. The paid
                                            oklch-solver skill supplies it. init, audit and
                                            a free solve ignore it; fit checks any key it is
-                                           given, since a key asks for the fit.
+                                           given, since a key asks for the fit. A key
+                                           covers every CLI released on or before its date.
   --json                                   Any command: machine-readable output on stdout.
   --help, --version
 
@@ -97,7 +98,10 @@ const QUOTE_HINT = "Quote hex colours: '#2563eb'. Unquoted, the shell reads # as
  */
 const KEY_SHAPE = /^\s*eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\s*$/;
 
-/** `context` holds the public key and the clock; tests inject a throwaway keypair. */
+/**
+ * `context` holds the public key and this CLI's release date; tests inject a throwaway
+ * keypair and their own date. The clock is never read.
+ */
 export async function run(
   argv: readonly string[],
   context: KeyContext = DEFAULT_KEY_CONTEXT,
