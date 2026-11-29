@@ -1,5 +1,6 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
+import { audit } from './audit/index.ts';
 import { parseEmittedOklch } from './audit/parse.ts';
 import { defaultConfig } from './fixtures/default-config.ts';
 import { isInGamut } from './oklch.ts';
@@ -109,5 +110,65 @@ describe('the ramp itself', () => {
         },
       ),
     );
+  });
+});
+
+describe('a brand colour given with its own lightness', () => {
+  /** #2563eb as `fit` reads it: oklch(0.5461 0.2152 262.88). */
+  const brand = { key: 'acme', name: 'Acme', hue: 262.88, chroma: 0.2152 } as const;
+  const withLightness = (lightness: number): SolverConfig => ({
+    ...defaultConfig,
+    products: [{ ...brand, lightness }],
+  });
+
+  it('keeps #2563eb as written in light, where it reads 4.85:1, and audits clean', () => {
+    const config = withLightness(0.5461);
+    const set = buildTokens(config, 'light');
+    expect(getToken(set, 'accent-acme').css).toBe('oklch(0.5461 0.2152 262.88)');
+    const outcome = set.outcomes.get('accent-acme');
+    expect(outcome).toMatchObject({ kind: 'kept', required: 4.5 });
+    expect(outcome?.achieved).toBeCloseTo(4.8517, 4);
+    expect(audit(set, config).failures).toEqual([]);
+  });
+
+  it('moves it in dark, where it fails, only as far as the usual target needs', () => {
+    const config = withLightness(0.5461);
+    const set = buildTokens(config, 'dark');
+    expect(set.outcomes.get('accent-acme')).toMatchObject({ kind: 'satisfied', required: 4.6 });
+    // The walk starts at the brand's own lightness and goes lighter.
+    expect(getToken(set, 'accent-acme').color.l).toBe(0.6471);
+    expect(audit(set, config).failures).toEqual([]);
+  });
+
+  it('keeps a colour that reads 4.52:1, with no headroom above WCAG', () => {
+    const set = buildTokens(withLightness(0.5625), 'light');
+    expect(set.outcomes.get('accent-acme')?.kind).toBe('kept');
+    expect(getToken(set, 'accent-acme').color.l).toBe(0.5625);
+    expect(audit(set, withLightness(0.5625)).failures).toEqual([]);
+  });
+
+  it('solves a colour that reads about 3:1 from its own lightness, and audits clean', () => {
+    const config = withLightness(0.66);
+    const set = buildTokens(config, 'light');
+    expect(set.outcomes.get('accent-acme')).toMatchObject({ kind: 'satisfied', required: 4.6 });
+    // The nearest lightness below 0.66 that clears 4.6, not the ramp's usual start.
+    expect(getToken(set, 'accent-acme').color.l).toBe(0.5584);
+    expect(audit(set, config).failures).toEqual([]);
+  });
+
+  it('carries hover and on-muted from the kept value', () => {
+    const set = buildTokens(withLightness(0.5461), 'light');
+    expect(getToken(set, 'accent-acme-hover').css).toBe('oklch(0.4711 0.2152 262.88)');
+    expect(set.outcomes.get('accent-acme-hover')).toBeUndefined();
+    expect(set.outcomes.get('accent-acme-on-muted')?.kind).toBe('satisfied');
+  });
+
+  it('changes nothing for a product without one', () => {
+    const without = buildTokens({ ...defaultConfig, products: [brand] }, 'light');
+    expect(without.outcomes.get('accent-acme')?.kind).toBe('satisfied');
+    const other = buildTokens(withLightness(0.5461), 'light');
+    for (const name of ['surface-0', 'text-primary', 'border-strong', 'success-fg']) {
+      expect(getToken(other, name).css).toBe(getToken(without, name).css);
+    }
   });
 });

@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { audit, constraintsFor, describeFailure } from './audit/index.ts';
+import { fitColor } from './fit.ts';
 import { defaultConfig } from './fixtures/default-config.ts';
 import { formatOklch } from './quantize.ts';
 import { buildTokens } from './tokens.ts';
@@ -129,6 +130,45 @@ describe('the whole set, for any hue and chroma the editor can produce', () => {
         for (const mode of MODES) {
           const result = audit(buildTokens(config, mode), config);
           expect(result.failures.map(describeFailure)).toEqual([]);
+        }
+      }),
+      { numRuns: 300 },
+    );
+  });
+});
+
+describe('a brand colour given with its own lightness, anywhere in 0 to 1', () => {
+  const withLightness: fc.Arbitrary<SolverConfig> = fc
+    .tuple(arbitraryConfig, fc.double({ min: 0, max: 1, noNaN: true }))
+    .map(([config, lightness]) => ({
+      ...config,
+      products: config.products.map((product) => ({ ...product, lightness })),
+    }));
+
+  it('holds every constraint in both themes, kept or moved', () => {
+    fc.assert(
+      fc.property(withLightness, (config) => {
+        for (const mode of MODES) {
+          const result = audit(buildTokens(config, mode), config);
+          expect(result.failures.map(describeFailure)).toEqual([]);
+        }
+      }),
+      { numRuns: 300 },
+    );
+  });
+
+  it('keeps exactly the colour as written on the lattice, and only at 4.5 or above', () => {
+    fc.assert(
+      fc.property(withLightness, (config) => {
+        const [product] = config.products;
+        if (product?.lightness === undefined) throw new Error('arbitrary lost its lightness');
+        for (const mode of MODES) {
+          const set = buildTokens(config, mode);
+          const outcome = set.outcomes.get(`accent-${product.key}`);
+          if (outcome?.kind !== 'kept') continue;
+          expect(outcome.color).toEqual(fitColor(product.lightness, product.chroma, product.hue));
+          expect(outcome.required).toBe(4.5);
+          expect(outcome.achieved).toBeGreaterThanOrEqual(4.5);
         }
       }),
       { numRuns: 300 },

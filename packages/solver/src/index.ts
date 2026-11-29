@@ -6,6 +6,7 @@
  */
 export type {
   FixedTokenName,
+  KeptOutcome,
   LinearRgb,
   Mode,
   NeutralInput,
@@ -17,6 +18,7 @@ export type {
   SolveOutcome,
   SolverConfig,
   Token,
+  TokenOutcome,
   TokenSet,
 } from './types.ts';
 

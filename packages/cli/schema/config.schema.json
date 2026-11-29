@@ -63,6 +63,12 @@
             "minimum": 0,
             "maximum": 0.4,
             "description": "OKLCH chroma, 0 to 0.4. Fitted down to the sRGB gamut if too high."
+          },
+          "lightness": {
+            "description": "The brand colour's own lightness, 0 to 1, as `fit` reports it in before.l. Kept as written where it reads 4.5:1 or above; otherwise solved from here. Omit to solve from the usual start.",
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
           }
         },
         "required": [

@@ -114,6 +114,35 @@ describe('failures', () => {
   });
 });
 
+describe('a kept brand colour', () => {
+  const config = {
+    ...defaultConfig,
+    products: [{ key: 'acme', name: 'Acme', hue: 262.88, chroma: 0.2152, lightness: 0.5461 }],
+  };
+  const report = buildReport([buildTokens(config, 'light'), buildTokens(config, 'dark')], config);
+  const rowOf = (mode: number) => report.modes[mode]?.rows.find((r) => r.token === 'accent-acme');
+
+  it('says kept as given where it passes, and still grades it against 4.5', () => {
+    expect(rowOf(0)).toMatchObject({
+      solve: { kind: 'kept' },
+      against: 'surface-0',
+      required: 4.5,
+    });
+    expect(reportMarkdown(report)).toContain(
+      '| accent-acme | surface-0 | 4.50:1 | 4.85:1 | kept as given |',
+    );
+  });
+
+  it('shows the target where the same colour had to move, so both themes are visible', () => {
+    expect(rowOf(1)?.solve).toEqual({ kind: 'satisfied', target: 4.6 });
+    expect(report.ok).toBe(true);
+  });
+
+  it('carries the kind into JSON', () => {
+    expect(reportJson(report)).toContain('"kind": "kept"');
+  });
+});
+
 describe('ratio', () => {
   it('floors, so a failing value never prints as passing', () => {
     expect(ratio(4.4999)).toBe('4.49:1');

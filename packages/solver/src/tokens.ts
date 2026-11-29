@@ -5,18 +5,20 @@
  * Every literal in this file is a position in the ramp, never a colour: hue and chroma
  * come from the configuration and lightness comes out of the solver.
  */
+import { WCAG } from './audit/constraints.ts';
 import { fitColor } from './fit.ts';
-import { clamp01, relativeLuminance } from './oklch.ts';
+import { clamp01, contrastRatio, relativeLuminance } from './oklch.ts';
 import { formatOklch } from './quantize.ts';
 import { solve } from './solve.ts';
 import type {
   Mode,
   Oklch,
+  ProductInput,
   ProductTokenName,
   SemanticTokenName,
-  SolveOutcome,
   SolverConfig,
   Token,
+  TokenOutcome,
   TokenSet,
 } from './types.ts';
 
@@ -35,6 +37,23 @@ export const SOLVE_TARGETS = {
   borderStrong: 3.05,
   foreground: 4.6,
 } as const;
+
+/**
+ * When a brand colour given with its own lightness is kept rather than solved.
+ *
+ * The bar is WCAG's text threshold itself, with no headroom: the owner's rule is that the
+ * brand colour as written ships wherever it passes. Re-rounding downstream is not the risk
+ * it is for a solved value, because the lattice is far finer than 8-bit, so the kept value
+ * rounds back to the hex it came from.
+ *
+ * The margin is not headroom. This file grades with the solver's contrast maths and the
+ * audit re-grades with its own, independent route; the two agree to well within one part
+ * in 1e5, the tolerance the solve property test holds them to. Keeping only above that
+ * margin is what makes a kept colour pass the audit by construction while leaving the
+ * audit a second opinion rather than an echo. It costs nothing visible: one lattice step
+ * of lightness moves an accent's ratio by about 2e-3, forty times the margin.
+ */
+const KEEP = { threshold: WCAG.text, margin: 1e-5 } as const;
 
 /** Where each foreground's walk begins, per theme. */
 const STARTS = {
@@ -111,13 +130,13 @@ export function buildTokens(config: SolverConfig, mode: Mode): TokenSet {
   const { hue: neutralHue, chroma: neutralChroma, depth } = config.neutral;
 
   const tokens = new Map<string, Token>();
-  const outcomes = new Map<string, SolveOutcome>();
+  const outcomes = new Map<string, TokenOutcome>();
 
   const put = (name: string, color: Oklch): Oklch => {
     tokens.set(name, { name, color, css: formatOklch(color) });
     return color;
   };
-  const putSolved = (name: string, outcome: SolveOutcome): Oklch => {
+  const putSolved = (name: string, outcome: TokenOutcome): Oklch => {
     outcomes.set(name, outcome);
     return put(name, outcome.color);
   };
@@ -228,19 +247,13 @@ export function buildTokens(config: SolverConfig, mode: Mode): TokenSet {
     const names = productTokenNames(product.key);
     const base = putSolved(
       names.base,
-      solve({
-        chroma: product.chroma,
-        hue: product.hue,
-        backgrounds: [...surfaces, onAccent],
-        required: SOLVE_TARGETS.foreground,
-        mode,
-        start: starts.accent,
-      }),
+      accentOutcome(product, [...surfaces, onAccent], mode, starts.accent),
     );
 
     // Hover moves away from the label's luminance, so the label constraint can only
     // improve. Clamped because a base near either end would otherwise leave 0..1
     // entirely; the prototype did not clamp and produced nonsense at the extremes.
+    // Hover and on-muted derive from the base's lightness, so a kept base carries them.
     const hover = put(
       names.hover,
       fitColor(
@@ -297,10 +310,50 @@ export function buildTokens(config: SolverConfig, mode: Mode): TokenSet {
 }
 
 /**
+ * A product's accent: the brand colour as written where it passes, otherwise solved.
+ *
+ * With `lightness`, the colour is put on the lattice exactly as `solve` would put any
+ * candidate, and graded against every background the accent sits on, `on-accent`
+ * included. At WCAG's threshold or above it is kept. Below, it is solved from that
+ * lightness to the usual target, so it moves only as far as it must; `solve` returns the
+ * start untouched when it already clears, which here it cannot.
+ *
+ * Without `lightness`, the accent is solved from the ramp's start, exactly as before, so
+ * an existing configuration emits the same tokens.
+ */
+function accentOutcome(
+  product: ProductInput,
+  backgrounds: readonly Oklch[],
+  mode: Mode,
+  defaultStart: number,
+): TokenOutcome {
+  const { chroma, hue, lightness } = product;
+  if (lightness !== undefined) {
+    const given = fitColor(lightness, chroma, hue);
+    let achieved = Number.POSITIVE_INFINITY;
+    for (const background of backgrounds) {
+      const ratio = contrastRatio(given, background);
+      if (ratio < achieved) achieved = ratio;
+    }
+    if (achieved >= KEEP.threshold * (1 + KEEP.margin)) {
+      return { kind: 'kept', color: given, required: KEEP.threshold, achieved };
+    }
+  }
+  return solve({
+    chroma,
+    hue,
+    backgrounds,
+    required: SOLVE_TARGETS.foreground,
+    mode,
+    start: lightness ?? defaultStart,
+  });
+}
+
+/**
  * Read one token, or throw.
  *
  * A missing name is a programmer error, not a domain outcome: the solver either produced
- * the set or it did not. Domain outcomes are values here (`SolveOutcome`, `AuditResult`);
+ * the set or it did not. Domain outcomes are values here (`TokenOutcome`, `AuditResult`);
  * only broken assumptions throw.
  */
 export function getToken(set: TokenSet, name: string): Token {

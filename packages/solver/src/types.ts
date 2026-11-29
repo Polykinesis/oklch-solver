@@ -21,12 +21,18 @@ export interface LinearRgb {
  * `key` is already slugged and unique. Slugging and collision handling belong to
  * `@polykinesis/schema`, which depends on this package and not the other way round.
  * `name` is user-facing copy and reaches only audit failure labels.
+ *
+ * `lightness` is the brand colour's own, as `fit` reads it off the hex. Given, the accent
+ * keeps the colour as written wherever it already reads at WCAG's 4.5:1, and otherwise is
+ * solved starting from it, so it moves only as far as it must. Absent, the accent is
+ * solved from the ramp's usual start, as before.
  */
 export interface ProductInput {
   readonly key: string;
   readonly name: string;
   readonly hue: number;
   readonly chroma: number;
+  readonly lightness?: number;
 }
 
 /** One semantic role. `key` names the tokens, `label` is the copy shown to a reader. */
@@ -87,7 +93,7 @@ export interface Token {
  *
  * `clamped` is the only permitted failure: the constraint could not be met anywhere in
  * the searched lightness range, so the value sits at the bound with chroma already fitted.
- * There is no third outcome, and the property tests assert exactly that.
+ * There is no third outcome of `solve()`, and the property tests assert exactly that.
  */
 export type SolveOutcome =
   | {
@@ -105,6 +111,23 @@ export type SolveOutcome =
     };
 
 /**
+ * A brand colour kept as given rather than solved: on the lattice, it already reads at
+ * `required` against every background its accent sits on. `required` is WCAG's threshold,
+ * not a solve target, so there is no headroom; the colour is the brand's own.
+ *
+ * Decided in `buildTokens`, before any search, which is why it is not a `SolveOutcome`.
+ */
+export interface KeptOutcome {
+  readonly kind: 'kept';
+  readonly color: Oklch;
+  readonly required: number;
+  readonly achieved: number;
+}
+
+/** How a token in a set came to its value, for every token that was not held fixed. */
+export type TokenOutcome = SolveOutcome | KeptOutcome;
+
+/**
  * The full token set for one theme.
  *
  * A `Map` rather than an object literal: token names are derived from user-supplied
@@ -113,6 +136,6 @@ export type SolveOutcome =
 export interface TokenSet {
   readonly mode: Mode;
   readonly tokens: ReadonlyMap<string, Token>;
-  /** Solve outcomes, keyed by token name. Only tokens that were solved appear. */
-  readonly outcomes: ReadonlyMap<string, SolveOutcome>;
+  /** Outcomes, keyed by token name. Only tokens that were solved or kept appear. */
+  readonly outcomes: ReadonlyMap<string, TokenOutcome>;
 }

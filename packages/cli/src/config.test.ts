@@ -88,6 +88,23 @@ describe('parseConfig', () => {
     });
   });
 
+  it('accepts a product lightness and passes it through', () => {
+    const input = { ...defaultConfig, products: [{ ...north, lightness: 0.5461 }] };
+    expect(parseConfig(input)).toEqual({ kind: 'valid', value: input });
+  });
+
+  it('rejects a product lightness outside 0 to 1', () => {
+    expect(
+      onlyError({ ...defaultConfig, products: [{ ...north, lightness: -0.1 }] }),
+    ).toMatchObject({ path: 'products[0].lightness', expected: 'a number of at least 0' });
+  });
+
+  it('rejects lightness on a semantic, which has no brand colour to keep', () => {
+    expect(
+      onlyError({ ...defaultConfig, semantics: [{ ...success, lightness: 0.5 }] }),
+    ).toMatchObject({ path: 'semantics[0]', got: 'key "lightness"' });
+  });
+
   it('rejects an empty label, which would reach audit output as a blank', () => {
     expect(onlyError({ ...defaultConfig, semantics: [{ ...success, label: '' }] })).toMatchObject({
       path: 'semantics[0].label',
@@ -127,6 +144,12 @@ describe('hints', () => {
     const error = onlyError({ ...defaultConfig, neutral: { ...defaultConfig.neutral, depth: 18 } });
     expect(error.path).toBe('neutral.depth');
     expect(error.hint).toMatch(/percentage/);
+  });
+
+  it('reads a product lightness above 1 as a percentage', () => {
+    const error = onlyError({ ...defaultConfig, products: [{ ...north, lightness: 54.61 }] });
+    expect(error.path).toBe('products[0].lightness');
+    expect(error.hint).toMatch(/before\.l, not a percentage/);
   });
 
   it('flags every chroma above 1 as thousandths, wherever it sits', () => {
@@ -192,10 +215,19 @@ describe('acceptance', () => {
 
   const config: fc.Arbitrary<SolverConfig> = fc.record({
     neutral: fc.record({ hue, chroma, depth: fc.double({ min: 0, max: 1, noNaN: true }) }),
-    products: fc.uniqueArray(fc.record({ key: slug, name: text, hue, chroma }), {
-      selector: (p) => p.key,
-      maxLength: 6,
-    }),
+    products: fc.uniqueArray(
+      fc.record(
+        {
+          key: slug,
+          name: text,
+          hue,
+          chroma,
+          lightness: fc.double({ min: 0, max: 1, noNaN: true }),
+        },
+        { requiredKeys: ['key', 'name', 'hue', 'chroma'] },
+      ),
+      { selector: (p) => p.key, maxLength: 6 },
+    ),
     semantics: fc.uniqueArray(fc.record({ key: slug, label: text, hue, chroma }), {
       selector: (s) => s.key,
       maxLength: 6,
@@ -221,6 +253,12 @@ describe('configJsonSchema', () => {
   it('closes every object, as the parser does', () => {
     expect(configJsonSchema.additionalProperties).toBe(false);
     expect(serialised.match(/"additionalProperties":false/g)).toHaveLength(4);
+  });
+
+  it('leaves product lightness out of required', () => {
+    const products = configJsonSchema.properties?.['products'];
+    expect(JSON.stringify(products)).toContain('"lightness"');
+    expect(JSON.stringify(products)).toContain('"required":["key","name","hue","chroma"]');
   });
 
   it('carries no readOnly from the TypeScript-only readonly arrays', () => {

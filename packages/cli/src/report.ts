@@ -10,7 +10,13 @@
  * passing 4.50. That includes the unmet lines, which is why they are written here rather
  * than taken from the library's `describeFailure`, which rounds.
  */
-import type { AuditFailure, Mode, SolverConfig, TokenSet } from '@polykinesis/oklch-solver';
+import type {
+  AuditFailure,
+  Mode,
+  SolverConfig,
+  TokenOutcome,
+  TokenSet,
+} from '@polykinesis/oklch-solver';
 import { audit, auditContrast, constraintsFor, parseEmittedOklch } from '@polykinesis/oklch-solver';
 
 /** One row per foreground: the pair it holds with the least margin. */
@@ -26,6 +32,8 @@ export interface TokenRow {
 export type SolveSummary =
   | { readonly kind: 'satisfied'; readonly target: number }
   | { readonly kind: 'clamped'; readonly target: number; readonly lightnessBound: number }
+  /** A brand colour given with its lightness, shipped as written because it already passes. */
+  | { readonly kind: 'kept' }
   /** Held at a designed value, such as `on-accent`. */
   | { readonly kind: 'not-solved' }
   /** Read back from a file by `audit`: there is no record of how it was made. */
@@ -105,9 +113,7 @@ function buildModeReport(set: TokenSet, config: SolverConfig): ModeReport {
       ? { kind: 'not-recorded' }
       : outcome === undefined
         ? { kind: 'not-solved' }
-        : outcome.kind === 'satisfied'
-          ? { kind: 'satisfied', target: outcome.required }
-          : { kind: 'clamped', target: outcome.required, lightnessBound: outcome.lightnessBound };
+        : summarise(outcome);
     return { token, ...pair, solve };
   });
 
@@ -120,6 +126,17 @@ function buildModeReport(set: TokenSet, config: SolverConfig): ModeReport {
     failures: result.failures.map(toEntry),
     failureLines: result.failures.map(describe),
   };
+}
+
+function summarise(outcome: TokenOutcome): SolveSummary {
+  switch (outcome.kind) {
+    case 'satisfied':
+      return { kind: 'satisfied', target: outcome.required };
+    case 'clamped':
+      return { kind: 'clamped', target: outcome.required, lightnessBound: outcome.lightnessBound };
+    case 'kept':
+      return { kind: 'kept' };
+  }
 }
 
 /** Unreadable pairs sort first: they are the least certain. */
@@ -169,6 +186,8 @@ function solveCell(solve: SolveSummary): string {
       return `target ${String(solve.target)}:1`;
     case 'clamped':
       return `clamped at L ${String(solve.lightnessBound)}`;
+    case 'kept':
+      return 'kept as given';
     case 'not-solved':
       return 'fixed';
     case 'not-recorded':

@@ -42,6 +42,16 @@ const product = z.strictObject({
   name: z.string().min(1).describe('Shown in audit failure labels.'),
   hue,
   chroma,
+  // `exactOptional`, not `optional`: absent, never `undefined`, which is what
+  // `ProductInput` says under `exactOptionalPropertyTypes`. JSON cannot carry undefined.
+  lightness: z
+    .number()
+    .min(0)
+    .max(1)
+    .exactOptional()
+    .describe(
+      "The brand colour's own lightness, 0 to 1, as `fit` reports it in before.l. Kept as written where it reads 4.5:1 or above; otherwise solved from here. Omit to solve from the usual start.",
+    ),
 });
 
 const semantic = z.strictObject({
@@ -198,6 +208,9 @@ function hintFor(issue: z.core.$ZodIssue, value: unknown): string | undefined {
   }
   if (field === 'depth' && issue.code === 'too_big' && typeof value === 'number' && value > 1) {
     return 'Depth is a lightness from 0 to 1, not a percentage. Divide by 100.';
+  }
+  if (field === 'lightness' && issue.code === 'too_big' && typeof value === 'number' && value > 1) {
+    return 'Lightness is 0 to 1, as `fit` reports it in before.l, not a percentage. Divide by 100.';
   }
   return undefined;
 }
