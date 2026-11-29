@@ -1,0 +1,32 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+!.env.example
+
+# Local packing: `pnpm pack` and the release check write tarballs here.
+*.tgz
+tarballs/
+
+# Local Claude Code settings.
+.claude/settings.local.json
+
+# claude plugin eval output
+evals/**/results/
+evals/results/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+.ignore
+
+handoff-*
+
+*.mp4
+
+# Private keys never enter the repository. scripts/sign-key.ts also refuses to write one
+# inside it; this catches anything else.
+*.pem
+*.key

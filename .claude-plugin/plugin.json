@@ -1,0 +1,12 @@
+{
+  "name": "oklch-solver-lite",
+  "description": "Solve a light theme of CSS colour tokens from brand colours so every pair passes WCAG 2.2 contrast, and audit a tokens.css.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Polykinesis Ltd"
+  },
+  "homepage": "https://github.com/Polykinesis/oklch-solver",
+  "repository": "https://github.com/Polykinesis/oklch-solver",
+  "license": "MIT",
+  "keywords": ["oklch", "wcag", "contrast", "accessibility", "design-tokens", "css"]
+}

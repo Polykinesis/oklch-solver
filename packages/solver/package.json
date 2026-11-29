@@ -1,0 +1,51 @@
+{
+  "name": "@polykinesis/oklch-solver",
+  "version": "0.1.0",
+  "description": "Constraint solver over OKLCH. Give it hue and intent; it computes the lightness that satisfies WCAG AA and tells you what it moved. Zero runtime dependencies.",
+  "license": "MIT",
+  "author": "Polykinesis Ltd",
+  "homepage": "https://github.com/Polykinesis/oklch-solver/tree/main/packages/solver#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Polykinesis/oklch-solver.git",
+    "directory": "packages/solver"
+  },
+  "bugs": {
+    "url": "https://github.com/Polykinesis/oklch-solver/issues"
+  },
+  "keywords": [
+    "oklch",
+    "wcag",
+    "contrast",
+    "accessibility",
+    "a11y",
+    "design-tokens",
+    "dtcg",
+    "color",
+    "colour",
+    "palette",
+    "dark-mode",
+    "tailwind"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json"
+  }
+}

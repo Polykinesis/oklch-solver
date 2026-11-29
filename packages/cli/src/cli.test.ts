@@ -1,0 +1,701 @@
+/**
+ * The CLI end to end through `run`, against real files in a temporary directory.
+ *
+ * `fit` is checked against culori's WCAG contrast as an outside oracle: a third
+ * implementation, sharing no code with either the solver or the audit.
+ *
+ * Paid features run against a throwaway keypair made per run and a fixed clock, never the
+ * real public key.
+ */
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { defaultConfig } from '@polykinesis/oklch-solver';
+import { wcagContrast } from 'culori';
+import fc from 'fast-check';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { run } from './cli.ts';
+import type { KeyContext } from './key.ts';
+import { KEY_PRODUCT, signKey } from './key.ts';
+
+let dir = '';
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'oklch-solver-cli-'));
+});
+afterEach(async () => {
+  await rm(dir, { recursive: true, force: true });
+});
+
+const at = (name: string) => join(dir, name);
+
+const keys = generateKeyPairSync('ed25519');
+const CONTEXT: KeyContext = {
+  publicKey: keys.publicKey.export({ format: 'jwk' }).x,
+  now: () => new Date('2027-01-15T12:00:00Z'),
+};
+const KEY = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-02-28' }, keys.privateKey);
+const EXPIRED = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-01-14' }, keys.privateKey);
+
+/** A run with the paid key. */
+const paid = (args: readonly string[]) => run([...args, '--key', KEY], CONTEXT);
+/** A run with no key, against the same public key, so only the missing key differs. */
+const free = (args: readonly string[]) => run(args, CONTEXT);
+
+async function writeConfig(name: string, config: unknown): Promise<string> {
+  await writeFile(at(name), JSON.stringify(config));
+  return at(name);
+}
+
+/** Exit code, and that `stream` contains `text`. Avoids asymmetric matchers, which are `any`. */
+function expectResult(
+  result: { code: number; stdout: string; stderr: string },
+  code: number,
+  stream: 'stdout' | 'stderr',
+  text: string,
+): void {
+  expect(result.code).toBe(code);
+  expect(result[stream]).toContain(text);
+}
+
+/** The part of a key that no output should ever contain. */
+function signatureOf(key: string): string {
+  const [, signature] = key.split('.');
+  return signature ?? expect.fail('a key has a signature');
+}
+
+/** The text of every file under `root`. */
+async function filesUnder(root: string): Promise<string[]> {
+  const entries = await readdir(root, { recursive: true, withFileTypes: true });
+  return Promise.all(
+    entries
+      .filter((entry) => entry.isFile())
+      .map((entry) => readFile(join(entry.parentPath, entry.name), 'utf8')),
+  );
+}
+
+function jsonOf(
+  stdout: string,
+  reviver?: (key: string, value: unknown) => unknown,
+): Record<string, unknown> {
+  const parsed: unknown = JSON.parse(stdout, reviver);
+  if (typeof parsed !== 'object' || parsed === null) return expect.fail('not a JSON object');
+  return Object.fromEntries(Object.entries(parsed));
+}
+
+/**
+ * A `jsonOf` reviver that cuts every number to 12 significant digits. Node versions can
+ * differ in the last bit of a float: Node 22 prints a `fit` ratio as 2.5427661106082704
+ * where Node 24 prints 2.54276611060827. A worked example quotes one of them, so it is
+ * compared at this precision, far finer than the two places any ratio is quoted to.
+ */
+const approx = (_key: string, value: unknown): unknown =>
+  typeof value === 'number' ? Number(value.toPrecision(12)) : value;
+
+describe('help and version', () => {
+  it('prints help on --help, exit 0, and on no command, exit 2', async () => {
+    expectResult(await run(['--help']), 0, 'stdout', 'Exit codes');
+    expectResult(await run([]), 2, 'stderr', 'Usage:');
+  });
+
+  it('prints the package version', async () => {
+    const manifest = jsonOf(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+    expect(await run(['--version'])).toEqual({
+      code: 0,
+      stdout: `${String(manifest['version'])}\n`,
+      stderr: '',
+    });
+  });
+
+  it('rejects an unknown command and an option the command does not take', async () => {
+    expect((await run(['frobnicate'])).code).toBe(2);
+    const result = await run(['fit', '#000', '--against', '#fff', '--out', 'x']);
+    expectResult(result, 2, 'stderr', '--out');
+  });
+});
+
+describe('init', () => {
+  it('writes the default config with a version-pinned $schema, and never overwrites', async () => {
+    const path = at('c.json');
+    expect((await run(['init', path])).code).toBe(0);
+    const written = jsonOf(await readFile(path, 'utf8'));
+    expect(written['$schema']).toMatch(
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/@polykinesis\/oklch-solver-cli@[^/]+\/schema\/config\.schema\.json$/,
+    );
+    const config = Object.fromEntries(Object.entries(written).filter(([key]) => key !== '$schema'));
+    expect(config).toEqual(defaultConfig);
+
+    await writeFile(path, 'hand edited');
+    const again = await run(['init', path]);
+    expectResult(again, 2, 'stderr', 'never overwrites');
+    expect(await readFile(path, 'utf8')).toBe('hand edited');
+  });
+});
+
+describe('solve', () => {
+  it('writes every requested format and reports 46 of 46 in both modes', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const out = at('out');
+    const result = await paid([
+      'solve',
+      config,
+      '--mode',
+      'both',
+      '--format',
+      'tailwind',
+      '--format',
+      'dtcg',
+      '--out',
+      out,
+    ]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/## light: 46 of 46[\s\S]*## dark: 46 of 46/);
+    expect((await readdir(out)).sort()).toEqual([
+      'dark.tokens.json',
+      'light.tokens.json',
+      'tokens.css',
+      'tokens.tailwind.css',
+    ]);
+  });
+
+  it('reports without writing when there is no --out', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const result = await run(['solve', config]);
+    expectResult(result, 0, 'stdout', 'Nothing written');
+  });
+
+  it('writes nothing and exits 1 when a constraint is unmet', async () => {
+    // A dark page at L 0.95 leaves no room for light text above it.
+    const config = await writeConfig('c.json', {
+      ...defaultConfig,
+      neutral: { ...defaultConfig.neutral, depth: 0.95 },
+    });
+    const out = at('out');
+    const result = await paid(['solve', config, '--mode', 'dark', '--out', out]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/No files written: \d+ constraints unmet/);
+    await expect(readdir(out)).rejects.toThrow(/ENOENT/);
+  });
+
+  it('exits 2 with a path and hint for a bad config', async () => {
+    const config = await writeConfig('c.json', {
+      ...defaultConfig,
+      neutral: { ...defaultConfig.neutral, chroma: 12 },
+    });
+    const result = await run(['solve', config]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain(`${config}: neutral.chroma: got 12`);
+    expect(result.stderr).toContain('hint: Chroma is real OKLCH chroma, not thousandths');
+  });
+
+  it('exits 2, not 3, when --out is an existing file', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    await writeFile(at('afile'), 'x');
+    const result = await run(['solve', config, '--out', at('afile')]);
+    expectResult(result, 2, 'stderr', 'a file, not a directory');
+  });
+
+  it('exits 2 for a file that is not there or not JSON', async () => {
+    expect((await run(['solve', at('missing.json')])).stderr).toContain(
+      'There is no file at that path',
+    );
+    await writeFile(at('broken.json'), '{ nope');
+    expect((await run(['solve', at('broken.json')])).stderr).toContain('expected a JSON object');
+  });
+
+  it('gives JSON errors on stdout with --json', async () => {
+    const result = await run(['solve', at('missing.json'), '--json']);
+    expect(result.code).toBe(2);
+    expect(jsonOf(result.stdout)).toMatchObject({ ok: false });
+  });
+});
+
+describe('audit', () => {
+  async function solved(): Promise<{ css: string; config: string }> {
+    const config = await writeConfig('c.json', defaultConfig);
+    await paid(['solve', config, '--mode', 'both', '--out', at('out')]);
+    return { css: at('out/tokens.css'), config };
+  }
+
+  it('passes on what solve wrote', async () => {
+    const { css, config } = await solved();
+    const result = await run(['audit', css, config]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/## light: 46 of 46[\s\S]*## dark: 46 of 46/);
+  });
+
+  it('fails a value edited by hand, and says which', async () => {
+    const { css, config } = await solved();
+    const text = await readFile(css, 'utf8');
+    await writeFile(
+      css,
+      text.replace(/--text-muted: oklch\([^)]*\)/, '--text-muted: oklch(0.9 0.012 265)'),
+    );
+    const result = await run(['audit', css, config]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/### Unmet\n\n- text-muted on surface-0: /);
+  });
+
+  it('exits 2 on a file with neither block', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    await writeFile(at('x.css'), 'body { color: red; }');
+    expect((await run(['audit', at('x.css'), config])).code).toBe(2);
+  });
+
+  it('exits 2 when a block under another selector declares custom properties', async () => {
+    // A rescoped light block would otherwise leave the light theme unaudited at exit 0.
+    const { css, config } = await solved();
+    const text = await readFile(css, 'utf8');
+    await writeFile(css, text.replace(/^:root \{/m, ':root, [data-theme="light"] {'));
+    const result = await run(['audit', css, config]);
+    expectResult(result, 2, 'stderr', '`:root, [data-theme="light"]` block');
+    expect(result.stderr).toContain('hint: audit reads the blocks solve wrote');
+  });
+
+  it('ignores a block that declares no custom properties', async () => {
+    const { css, config } = await solved();
+    await writeFile(css, `${await readFile(css, 'utf8')}\nbody { color: red; }\n`);
+    expect((await run(['audit', css, config])).code).toBe(0);
+  });
+});
+
+/** Body of the `index`th fenced block in `markdown` whose info string is exactly `info`. */
+function fenced(markdown: string, info: string, index = 0): string {
+  const blocks: { info: string; body: string[] }[] = [];
+  let open: { info: string; body: string[] } | undefined;
+  for (const line of markdown.split('\n')) {
+    if (!line.startsWith('```')) {
+      open?.body.push(line);
+    } else if (open === undefined) {
+      open = { info: line.slice(3).trim(), body: [] };
+    } else {
+      blocks.push(open);
+      open = undefined;
+    }
+  }
+  const block = blocks.filter((b) => b.info === info)[index];
+  if (block === undefined) return expect.fail(`no "${info}" block ${String(index)}`);
+  return `${block.body.join('\n')}\n`;
+}
+
+describe("the lite skill's worked example", () => {
+  // skills/oklch-solver-lite/references/example-solve.md quotes the CLI's output. If the
+  // CLI changes, the example must change with it, or the skill teaches a lie. The lite
+  // skill's Agensi listing quotes the same report.
+  const example = new URL(
+    '../../../skills/oklch-solver-lite/references/example-solve.md',
+    import.meta.url,
+  );
+
+  it('prints exactly the report the example shows', async () => {
+    const markdown = await readFile(example, 'utf8');
+    // Block 0 is the `fit` excerpt; block 1 is the config.
+    const config = await writeConfig('oklch-solver.json', JSON.parse(fenced(markdown, 'json', 1)));
+    const out = at('tokens');
+    const result = await run(['solve', config, '--mode', 'light', '--format', 'css', '--out', out]);
+    expect(result.code).toBe(0);
+    expect(result.stdout.replaceAll(out, 'tokens')).toBe(fenced(markdown, '', 0));
+  });
+
+  it('quotes the fit reading it takes the hue and chroma from', async () => {
+    const markdown = await readFile(example, 'utf8');
+    const quoted = fenced(markdown, 'json', 0)
+      .trim()
+      .replace(/^"before": /, '');
+    const result = await run(['fit', '#2563eb', '--against', '#ffffff', '--json']);
+    expect(jsonOf(result.stdout, approx)['before']).toEqual(JSON.parse(quoted, approx));
+  });
+});
+
+// The paid skill lives in a private repository, whose CI sets this to its SKILL.md (absolute,
+// or relative to where vitest runs). Unset, the suite is skipped; set to a file that cannot be
+// read, every test in it fails rather than skipping quietly. Only tests read it: the CLI reads
+// no environment variables.
+const paidSkill = process.env['OKLCH_SOLVER_PAID_SKILL'];
+
+describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () => {
+  // The paid skill shows real output for each workflow, in fenced blocks whose info string
+  // names the example (`text example-solve`). If the CLI changes, the examples must change
+  // with it. The paid skill's Agensi listing quotes the same runs.
+  const skill = paidSkill ?? '';
+
+  /** Every non-blank line of `excerpt` is a line of `output`, in the same order. */
+  function expectExcerpt(output: string, excerpt: string): void {
+    const lines = output.split('\n');
+    let from = 0;
+    for (const line of excerpt.split('\n')) {
+      if (line.trim() === '') continue;
+      const found = lines.indexOf(line, from);
+      if (found === -1) expect.fail(`not in the output, or out of order: ${line}`);
+      from = found + 1;
+    }
+  }
+
+  /** The Workflow 1 config: what `init` writes, with the example's changes and `extra`. */
+  function exampleConfig(markdown: string, extra: Record<string, unknown> = {}): Promise<string> {
+    const changes = jsonOf(fenced(markdown, 'json example-config'));
+    return writeConfig('oklch-solver.json', { ...defaultConfig, ...changes, ...extra });
+  }
+
+  it('Workflow 1: reads hue and chroma off the brand colour, then solves both themes', async () => {
+    const markdown = await readFile(skill, 'utf8');
+    const Changes = z.object({
+      products: z.tuple([z.object({ hue: z.number(), chroma: z.number() })]),
+    });
+    const [product] = Changes.parse(jsonOf(fenced(markdown, 'json example-config'))).products;
+    const read = await paid(['fit', '#2563eb', '--against', '#ffffff', '--json']);
+    expect(jsonOf(read.stdout)).toMatchObject({ before: { h: product.hue, c: product.chroma } });
+
+    const config = await exampleConfig(markdown);
+    const out = at('tokens');
+    const args = ['solve', config, '--mode', 'both', '--format', 'css,tailwind', '--out', out];
+    const result = await paid(args);
+    expect(result.code).toBe(0);
+    expectExcerpt(result.stdout.replaceAll(out, 'tokens'), fenced(markdown, 'text example-solve'));
+  });
+
+  it('Workflow 2: fits one colour against a background', async () => {
+    const markdown = await readFile(skill, 'utf8');
+    const example = jsonOf(fenced(markdown, 'json example-fit'), approx);
+    const { given, against } = z.object({ given: z.string(), against: z.string() }).parse(example);
+    const result = await paid(['fit', given, '--against', against, '--json']);
+    expect(result.code).toBe(0);
+    expect(jsonOf(result.stdout, approx)).toMatchObject(example);
+  });
+
+  it('Workflow 3: audits a file with an accent replaced by a hex in both themes', async () => {
+    const markdown = await readFile(skill, 'utf8');
+    const config = await exampleConfig(markdown);
+    const out = at('tokens');
+    expect(
+      (await paid(['solve', config, '--mode', 'both', '--format', 'css', '--out', out])).code,
+    ).toBe(0);
+    const css = join(out, 'tokens.css');
+    const solved = await readFile(css, 'utf8');
+    const edited = solved.replaceAll(/--accent-app: oklch\([^)]*\)/g, '--accent-app: #2563eb');
+    expect(edited).not.toBe(solved);
+    await writeFile(css, edited);
+    const result = await paid(['audit', css, config]);
+    expect(result.code).toBe(1);
+    expectExcerpt(result.stdout, fenced(markdown, 'text example-audit'));
+  });
+
+  it('Workflow 4: a too-light dark page fails only dark, and nothing is written', async () => {
+    const markdown = await readFile(skill, 'utf8');
+    const config = await exampleConfig(markdown, jsonOf(fenced(markdown, 'json example-depth')));
+    const out = at('tokens');
+    const result = await paid(['solve', config, '--mode', 'both', '--format', 'css', '--out', out]);
+    expect(result.code).toBe(1);
+    expectExcerpt(result.stdout, fenced(markdown, 'text example-unmet'));
+    expect(await readdir(dir)).not.toContain('tokens');
+  });
+});
+
+describe('fit', () => {
+  const FitJson = z.object({
+    ok: z.boolean(),
+    required: z.number(),
+    before: z.object({ css: z.string(), ratio: z.number() }),
+    after: z.object({ css: z.string(), ratio: z.number() }),
+    movedBy: z.number(),
+    result: z.object({ kind: z.string(), lightnessBound: z.number().optional() }),
+  });
+
+  async function fit(...args: string[]): Promise<{ code: number; body: z.infer<typeof FitJson> }> {
+    const result = await paid(['fit', ...args, '--json']);
+    return { code: result.code, body: FitJson.parse(JSON.parse(result.stdout)) };
+  }
+
+  it('leaves a passing colour alone', async () => {
+    const { code, body } = await fit('#2563eb', '--against', '#ffffff');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('unchanged');
+  });
+
+  it('moves a failing colour until it passes', async () => {
+    const { code, body } = await fit('#2563eb', '--against', '#ffffff', '--ratio', '7');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('moved');
+    expect(wcagContrast(body.after.css, '#ffffff')).toBeGreaterThanOrEqual(7);
+  });
+
+  it('keeps a colour that clears the ratio but can gain no headroom, exit 0', async () => {
+    // White against this blue is 5.16:1. The solver's range stops at L 0.99, which is
+    // worse, so the input is handed back rather than something below it.
+    const { code, body } = await fit('#ffffff', '--against', '#2563eb', '--ratio', '5.11');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('held');
+    expect(body.after.css).toBe('oklch(1 0 0)');
+    expect(body.after.ratio).toBe(body.before.ratio);
+  });
+
+  it('moves to the bound when it clears the ratio but not the target, exit 0', async () => {
+    const { code, body } = await fit('#555555', '--against', '#757575');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('held');
+    expect(body.movedBy).not.toBe(0);
+    expect(body.after.ratio).toBeGreaterThanOrEqual(4.5);
+    expect(wcagContrast(body.after.css, '#757575')).toBeGreaterThanOrEqual(4.5 * (1 - 1e-5));
+  });
+
+  it('rejects --ratio 21, which the audit cannot grade, and holds just below it', async () => {
+    const rejected = await run(['fit', '#000000', '--against', '#ffffff', '--ratio', '21']);
+    expectResult(rejected, 2, 'stderr', 'below 21');
+    const { code, body } = await fit('#000000', '--against', '#ffffff', '--ratio', '20.99');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('held');
+  });
+
+  it('reports the input as best when the bound is worse than it, exit 1', async () => {
+    const { code, body } = await fit('#ffffff', '--against', '#555555', '--ratio', '7.5');
+    expect(code).toBe(1);
+    expect(body.result.kind).toBe('clamped');
+    expect(body.after.css).toBe('oklch(1 0 0)');
+  });
+
+  it('exits 1 with the bound when no lightness reaches the ratio', async () => {
+    const { code, body } = await fit('#ff0000', '--against', '#777777', '--ratio', '7');
+    expect(code).toBe(1);
+    expect(body.result).toMatchObject({ kind: 'clamped' });
+    expect(body.result.lightnessBound).toBeDefined();
+  });
+
+  it('suggests the other direction when only that one works', async () => {
+    const result = await paid([
+      'fit',
+      '#cccccc',
+      '--against',
+      '#777777',
+      '--ratio',
+      '4.5',
+      '--mode',
+      'dark',
+    ]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(
+      /Going darker reaches [\d.]+:1 at oklch\([^)]*\)\. Pass --mode light/,
+    );
+  });
+
+  it('suggests the other direction when it only clears the ratio without headroom', async () => {
+    // Lighter from #cccccc cannot reach 4.5 on this grey. Darker reaches 4.5 but not the
+    // 4.6 target, which is `held`, exit 0, and still the right advice.
+    const clamped = await paid(['fit', '#cccccc', '--against', '#757575']);
+    expect(clamped.code).toBe(1);
+    expect(clamped.stdout).toMatch(
+      /Going darker reaches [\d.]+:1 at oklch\([^)]*\)\. Pass --mode light/,
+    );
+    const { code, body } = await fit('#cccccc', '--against', '#757575', '--mode', 'light');
+    expect(code).toBe(0);
+    expect(body.result.kind).toBe('held');
+  });
+
+  it('refuses a background outside sRGB rather than grading against it', async () => {
+    const result = await run(['fit', '#2563eb', '--against', 'oklch(0.5 0.4 254)']);
+    expectResult(result, 2, 'stderr', 'fit never moves a background');
+  });
+
+  it('agrees with an independent contrast implementation on every verdict', async () => {
+    const byte = fc.integer({ min: 0, max: 255 });
+    const hex = fc
+      .tuple(byte, byte, byte)
+      .map((rgb) => `#${rgb.map((n) => n.toString(16).padStart(2, '0')).join('')}`);
+    await fc.assert(
+      fc.asyncProperty(
+        hex,
+        hex,
+        fc.double({ min: 1.5, max: 7, noNaN: true }),
+        async (fg, bg, ratio) => {
+          const { code, body } = await fit(fg, '--against', bg, '--ratio', String(ratio));
+          const oracle = wcagContrast(body.after.css, bg);
+          expect(body.after.ratio).toBeGreaterThanOrEqual(body.before.ratio);
+          // Relative tolerance: the three implementations differ in their constants'
+          // last digits, and the ratio amplifies that near black (see oklch.test.ts).
+          if (code === 0) {
+            expect(oracle).toBeGreaterThanOrEqual(ratio * (1 - 1e-5));
+            expect(['unchanged', 'moved', 'held']).toContain(body.result.kind);
+          } else {
+            expect(code).toBe(1);
+            expect(body.result.kind).toBe('clamped');
+            expect(oracle).toBeLessThan(ratio * (1 + 1e-5));
+          }
+        },
+      ),
+      { numRuns: 60 },
+    );
+  });
+});
+
+describe('the key', () => {
+  it('solves the light theme by default, with no key', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const result = await free(['solve', config]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('## light: 46 of 46');
+    expect(result.stdout).not.toContain('## dark');
+  });
+
+  it('refuses a dark theme without a key, exit 4, and writes nothing', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const out = at('out');
+    for (const mode of ['dark', 'both']) {
+      const result = await free(['solve', config, '--mode', mode, '--out', out]);
+      expectResult(result, 4, 'stderr', `--mode: got "${mode}" without --key`);
+      expect(result.stderr).toContain('hint: The paid oklch-solver skill on Agensi');
+    }
+    await expect(readdir(out)).rejects.toThrow(/ENOENT/);
+  });
+
+  it('refuses Tailwind and DTCG without a key, and names them', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const result = await free(['solve', config, '--format', 'css,tailwind', '--format', 'dtcg']);
+    expectResult(result, 4, 'stderr', '--format: got "tailwind,dtcg" without --key');
+  });
+
+  it('says why a key is refused: expired, or not ours', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const expired = await run(['solve', config, '--mode', 'both', '--key', EXPIRED], CONTEXT);
+    expectResult(expired, 4, 'stderr', 'a key that expired after 2027-01-14');
+    const forged = await run(['solve', config, '--mode', 'both', '--key', `${KEY}x`], CONTEXT);
+    expectResult(forged, 4, 'stderr', 'not signed by Polykinesis');
+  });
+
+  it('refuses every key in a build with no public key', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const result = await run(['solve', config, '--mode', 'both', '--key', KEY], {
+      ...CONTEXT,
+      publicKey: undefined,
+    });
+    expectResult(result, 4, 'stderr', 'has no public key');
+  });
+
+  it('gives a refusal as JSON on stdout with --json, still exit 4', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const result = await free(['solve', config, '--mode', 'dark', '--json']);
+    expect(result.code).toBe(4);
+    expect(jsonOf(result.stdout)).toMatchObject({ ok: false });
+  });
+
+  it('accepts and ignores a key, even an expired one, where nothing paid is asked', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    expect((await run(['solve', config, '--key', EXPIRED], CONTEXT)).code).toBe(0);
+    expect((await paid(['init', at('new.json')])).code).toBe(0);
+    await paid(['solve', config, '--mode', 'both', '--out', at('out')]);
+    // audit grades both themes for anyone: a buyer's file can be checked without a key.
+    const audited = await free(['audit', at('out/tokens.css'), config]);
+    expect(audited.code).toBe(0);
+    expect(audited.stdout).toContain('## dark: 46 of 46');
+  });
+
+  it('exits 2 for two keys or a key with no value', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    expectResult(
+      await free(['solve', config, '--key', KEY, `--key=${KEY}`]),
+      2,
+      'stderr',
+      'two keys',
+    );
+    expect((await free(['solve', config, '--key'])).code).toBe(2);
+  });
+
+  it('exits 2 for an empty key, on free and paid requests alike', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    for (const empty of [['--key='], ['--key', ''], ['--key', '  ']]) {
+      for (const mode of ['light', 'both']) {
+        expectResult(
+          await free(['solve', config, '--mode', mode, ...empty]),
+          2,
+          'stderr',
+          '--key: got an empty key',
+        );
+      }
+    }
+  });
+
+  it('refuses a key passed without --key, and never echoes it or makes it a path', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const cases = [
+      ['solve', config, KEY],
+      [KEY, 'solve', config],
+      ['fit', '#2f7cf6', '--against', KEY],
+      ['solve', config, KEY, '--json'],
+      ['init', KEY],
+    ];
+    try {
+      for (const args of cases) {
+        const result = await free(args);
+        const output = `${result.stdout}${result.stderr}`;
+        expect(result.code).toBe(2);
+        expect(output).toContain('the key without --key in front of it');
+        expect(output).not.toContain(signatureOf(KEY));
+      }
+    } finally {
+      // Should the guard regress, `init <key>` writes a file by that name in the working
+      // directory. Clean it up either way.
+      await rm(KEY, { force: true });
+    }
+  });
+
+  it('never prints a key or writes one into a file', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    const out = at('out');
+    const solved = await paid([
+      'solve',
+      config,
+      '--mode',
+      'both',
+      '--format',
+      'css,tailwind,dtcg',
+      '--out',
+      out,
+    ]);
+    expect(solved.code).toBe(0);
+    const runs = [
+      solved,
+      await paid(['solve', config, '--mode', 'both', '--json']),
+      await paid(['audit', join(out, 'tokens.css'), config]),
+      await paid(['fit', '#60a5fa', '--against', '#ffffff']),
+      await paid(['fit', '#60a5fa', '--against', '#ffffff', '--json']),
+      await paid(['init', at('new.json')]),
+      await run(['solve', config, '--mode', 'both', '--key', EXPIRED], CONTEXT),
+      await run(['fit', '#60a5fa', '--against', '#ffffff', '--key', EXPIRED, '--json'], CONTEXT),
+    ];
+    const written = await filesUnder(dir);
+    expect(written.length).toBeGreaterThan(3);
+    for (const text of [...runs.flatMap((r) => [r.stdout, r.stderr]), ...written]) {
+      expect(text).not.toContain(signatureOf(KEY));
+      expect(text).not.toContain(signatureOf(EXPIRED));
+    }
+  });
+
+  it('writes a light theme only without a key', async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    expect((await free(['solve', config, '--out', at('out')])).code).toBe(0);
+    const css = await readFile(at('out/tokens.css'), 'utf8');
+    expect(css).toContain(':root {');
+    expect(css).not.toContain('[data-theme="dark"] {');
+  });
+
+  it('reads a colour without a key: before only, exit by its own verdict', async () => {
+    const passing = await free(['fit', '#2563eb', '--against', '#ffffff', '--json']);
+    expect(passing.code).toBe(0);
+    const body = jsonOf(passing.stdout);
+    expect(body).toMatchObject({ ok: true, required: 4.5 });
+    expect(body['before']).toMatchObject({ h: 262.88, c: 0.2152 });
+    expect(body).not.toHaveProperty('after');
+    expect(body).not.toHaveProperty('movedBy');
+    expect(body).not.toHaveProperty('result');
+
+    const failing = await free(['fit', '#2f7cf6', '--against', '#ffffff']);
+    expect(failing.code).toBe(1);
+    expect(failing.stdout).toContain('Below 4.5:1 as given.');
+    expect(failing.stdout).toContain('Fitting it needs a key');
+    expect(failing.stdout).not.toContain('after');
+  });
+
+  it('refuses fit with a bad key rather than falling back to reading', async () => {
+    const result = await run(['fit', '#2f7cf6', '--against', '#ffffff', '--key', EXPIRED], CONTEXT);
+    expectResult(result, 4, 'stderr', 'expired');
+  });
+});

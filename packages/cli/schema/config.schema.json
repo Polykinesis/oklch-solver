@@ -1,0 +1,123 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "Editor schema pointer. Ignored by the solver.",
+      "type": "string"
+    },
+    "neutral": {
+      "type": "object",
+      "properties": {
+        "hue": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 360,
+          "description": "Hue in degrees, 0 to 360."
+        },
+        "chroma": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 0.4,
+          "description": "OKLCH chroma, 0 to 0.4. Fitted down to the sRGB gamut if too high."
+        },
+        "depth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Dark-mode page lightness, 0 to 1. Dark surfaces step up from here."
+        }
+      },
+      "required": [
+        "hue",
+        "chroma",
+        "depth"
+      ],
+      "additionalProperties": false,
+      "description": "The grey ramp: surfaces, text and borders."
+    },
+    "products": {
+      "description": "One accent per product.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Slug used in token names: lowercase letters, digits, single hyphens."
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shown in audit failure labels."
+          },
+          "hue": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 360,
+            "description": "Hue in degrees, 0 to 360."
+          },
+          "chroma": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.4,
+            "description": "OKLCH chroma, 0 to 0.4. Fitted down to the sRGB gamut if too high."
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "hue",
+          "chroma"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "semantics": {
+      "description": "Success, warning, danger and so on.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+            "description": "Slug used in token names: lowercase letters, digits, single hyphens."
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Shown in audit failure labels."
+          },
+          "hue": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 360,
+            "description": "Hue in degrees, 0 to 360."
+          },
+          "chroma": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 0.4,
+            "description": "OKLCH chroma, 0 to 0.4. Fitted down to the sRGB gamut if too high."
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "hue",
+          "chroma"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "neutral",
+    "products",
+    "semantics"
+  ],
+  "additionalProperties": false,
+  "description": "An oklch-solver configuration."
+}
