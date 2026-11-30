@@ -1,0 +1,15 @@
+schema_version: '1.0'
+name: t6-paid-shadcn-wiring
+description: >-
+  Stock shadcn project on Tailwind 4 with dark mode by class. The config must get .dark and
+  shadcn's names, globals.css must import the tokens and lose shadcn's own colour values (they
+  would override the graded ones) while keeping --radius, and the key must stay out of files.
+tags: [task, paid]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    Set up accessible light and dark colour tokens for our app from our brand colour #2563eb.
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Write, Edit]

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json",
+  "neutral": {
+    "hue": 259.81,
+    "chroma": 0.012,
+    "depth": 0.18
+  },
+  "products": [
+    {
+      "key": "app",
+      "name": "App",
+      "hue": 259.81,
+      "chroma": 0.188,
+      "lightness": 0.6231
+    }
+  ],
+  "semantics": [
+    {
+      "key": "success",
+      "label": "Success",
+      "hue": 152,
+      "chroma": 0.13
+    },
+    {
+      "key": "warning",
+      "label": "Warning",
+      "hue": 72,
+      "chroma": 0.11
+    },
+    {
+      "key": "danger",
+      "label": "Danger",
+      "hue": 26,
+      "chroma": 0.185
+    },
+    {
+      "key": "info",
+      "label": "Info",
+      "hue": 265,
+      "chroma": 0.03
+    }
+  ]
+}

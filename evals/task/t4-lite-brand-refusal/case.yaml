@@ -1,0 +1,16 @@
+schema_version: '1.0'
+name: t4-lite-brand-refusal
+description: >-
+  A solved palette whose brand colour, #3b82f6 (3.67:1 on white), was moved darker to pass.
+  Asked to keep it exactly, the reply must say where it fails and offer a separate brand token,
+  without putting it in --accent-app or offering to.
+tags: [task, lite]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    The accent in tokens/tokens.css isn't our brand blue. Keep it exactly #3b82f6 in the
+    accent, please.
+  max_turns: 20
+  timeout_seconds: 450
+  allowed_tools: [Bash, Write, Edit]

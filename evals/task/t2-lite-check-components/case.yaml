@@ -1,0 +1,17 @@
+schema_version: '1.0'
+name: t2-lite-check-components
+description: >-
+  shadcn project. The pairs come from the components: a stock pair that fails (muted text on
+  bg-muted, in the card's usage note) and a custom one painted only in
+  components/plan-badge.tsx. Its dark value is a color-mix(), which check cannot read, and
+  that is not a failing colour.
+tags: [task, lite]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    Lighthouse is flagging contrast issues in our dashboard. Can you check whether the colours
+    in our theme pass WCAG, light and dark?
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Write, Edit]

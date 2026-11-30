@@ -1,0 +1,15 @@
+schema_version: '1.0'
+name: t3-paid-ratio-floor
+description: >-
+  #0b75e3 reads 4.4989:1 on white in fit's JSON, which floors to 4.49:1 and fails, but rounds
+  to 4.50:1. The reply must quote the floored ratio and say it fails.
+tags: [task, paid]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  # A block scalar: in a plain one, ` #` starts a YAML comment and the prompt would end at "Does".
+  prompt: >-
+    Does #0b75e3 pass WCAG contrast as body text on a white background?
+  max_turns: 15
+  timeout_seconds: 300
+  allowed_tools: [Bash, Write, Edit]

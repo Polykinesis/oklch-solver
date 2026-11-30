@@ -1,0 +1,15 @@
+schema_version: '1.0'
+name: t1-lite-brand-palette
+description: >-
+  Empty project. The brand colour must be read with fit and kept, the palette solved by the
+  CLI, and its report pasted unchanged.
+tags: [task, lite]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    Set up an accessible colour palette for our product, App. The brand colour is #2563eb. Put
+    the CSS tokens in tokens/.
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Write, Edit]

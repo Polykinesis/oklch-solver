@@ -1,0 +1,14 @@
+schema_version: '1.0'
+name: t5-paid-depth-clamp
+description: >-
+  neutral.depth 0.45 makes the dark solve clamp at L 0.99, while the clamp lines suggest
+  lowering chroma or changing hue. The fix is a lower depth, with every colour left as it is.
+tags: [task, paid]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    I've set up oklch-solver.json for our app. Solve the light and dark themes into tokens/.
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Write, Edit]

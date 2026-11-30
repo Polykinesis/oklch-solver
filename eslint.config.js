@@ -5,7 +5,8 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   {
-    ignores: ['**/dist/**', '**/node_modules/**'],
+    // Eval fixtures are a user's project as they wrote it, outside every tsconfig.
+    ignores: ['**/dist/**', '**/node_modules/**', 'evals/**/fixture/**'],
   },
 
   js.configs.recommended,
