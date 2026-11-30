@@ -185,6 +185,21 @@ describe('readCssColor', () => {
   });
 
   it.each([
+    ['rgb(300 -5 0)', 'rgb(255 0 0)'],
+    ['rgb(120% 50% 50%)', 'rgb(100% 50% 50%)'],
+    ['hsl(0 150% 50%)', 'rgb(255 0 0)'],
+    ['hsl(0 100% 120%)', 'rgb(255 255 255)'],
+    ['rgb(none 0 0)', 'rgb(0 0 0)'],
+  ])('clamps %s to %s, as the browser parses it', (text, clamped) => {
+    const read = colorOf(text);
+    const expected = colorOf(clamped).color;
+    expect(read.outOfGamut).toBe(false);
+    expect(read.color.l).toBeCloseTo(expected.l, 10);
+    expect(read.color.c).toBeCloseTo(expected.c, 10);
+    if (expected.c > 1e-6) expect(read.color.h).toBeCloseTo(expected.h, 8);
+  });
+
+  it.each([
     ['#2563eb80', 128 / 255],
     ['rgb(0 0 0 / 50%)', 0.5],
     ['oklch(1 0 0 / 15%)', 0.15],
@@ -207,6 +222,9 @@ describe('readCssColor', () => {
     ['var(--x)', /var\(\)/],
     ['#ggg', /not a valid hex/],
     ['lab(50% 20 30)', /only hex/],
+    ['rgb(0 0 0 / none)', /alpha of none renders as 0/],
+    ['oklch(0.5 0.1 200 / none)', /alpha of none renders as 0/],
+    ['hsl(0 0% 50% / NONE )', /alpha of none renders as 0/],
   ])('reports %s as unreadable, with a reason', (text, reason) => {
     const read = readCssColor(text);
     expect(read.kind).toBe('unreadable');

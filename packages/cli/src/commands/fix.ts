@@ -7,6 +7,8 @@
  *   every theme where it is the value painted, pairs that already hold included, so a
  *   repair cannot break a pair that held. It is solved to the highest ratio among its pairs
  *   plus the same headroom `fit` uses, keeping its hue and as much chroma as sRGB allows.
+ *   A declaration that paints different colours in different themes through `var()`, a
+ *   fallback included, is a conflict: replacing it would change a theme no pair covers.
  * - Backgrounds never move. A value that is also another pair's background is graded
  *   again after the move, with the rest of the copy.
  * - A translucent value is graded as painted, as `check` grades it, and keeps its colour:
@@ -18,21 +20,28 @@
  *   one-line header. It is graded by the same code as `check`, and written only if every
  *   pair then holds; otherwise nothing is written and each conflict is named (exit 1), as
  *   `solve` writes nothing that fails.
- * - The source is never written. An existing copy is replaced only if it carries the
- *   header, so a re-run works and nothing else is overwritten.
+ * - The source is never written, under any other path to it either: a symlink, a hard link,
+ *   or another spelling on a case-insensitive filesystem. An existing copy is replaced only
+ *   if it carries the header, so a re-run works and nothing else is overwritten.
  */
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import type { Mode, Oklch } from '@polykinesis/oklch-solver';
 import {
   fitColor,
+  floorChroma,
   formatOklch,
   parseEmittedOklch,
+  quantizeHue,
+  quantizeLightness,
   relativeLuminance,
   solve,
 } from '@polykinesis/oklch-solver';
 import type { Declaration } from 'postcss';
 import type { ConfigError } from '../config.ts';
+import type { CssRead } from '../css-read.ts';
+import { resolve } from '../css-read.ts';
+import type { CheckReport } from '../report.ts';
 import {
   buildCheckReport,
   checkMarkdown,
@@ -76,7 +85,7 @@ export function defaultOut(source: string): string {
 
 export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
   const out = options.out ?? defaultOut(options.css);
-  if (resolvePath(out) === resolvePath(options.css)) {
+  if (await sameFile(out, options.css)) {
     return invalid({
       path: '--out',
       got: JSON.stringify(out),
@@ -92,8 +101,8 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
   const { themes } = graded.value;
   const where = (entry: GradedPair) => `${entry.pair.label} (${themes[entry.theme]?.name ?? '?'})`;
 
+  const report = buildCheckReport(graded.value);
   if (graded.value.pairs.every(holds)) {
-    const report = buildCheckReport(graded.value);
     const text = 'Every pair holds; nothing to repair. Nothing written.';
     return {
       kind: 'pass',
@@ -126,10 +135,16 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
     if (foreground?.kind !== 'color' && foreground?.kind !== 'translucent') continue;
     const line = foreground.holder.line;
     const name = `${node.prop} (line ${String(line)})`;
-    const texts = new Set(entries.map((entry) => colorText(entry)));
+    // Every theme the declaration reaches must paint what these pairs graded, or replacing
+    // it would change a theme no pair here covers, such as one where a var() it falls back
+    // past is declared.
+    const texts = new Set([
+      ...entries.map((entry) => colorText(entry)),
+      ...paints(graded.value.read, node),
+    ]);
     if (texts.size > 1) {
       problems.push(
-        `${name}: its value is composed with var() and paints different colours in different themes (${[...texts].join(', ')}). Give each theme its own declaration.`,
+        `${name}: its value, ${node.value}, goes through var() and paints different colours in different themes (${[...texts].join(', ')}), so replacing it would change them all. Give each theme its own declaration.`,
       );
       continue;
     }
@@ -166,7 +181,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
     });
   }
 
-  if (problems.length > 0) return notRepaired(problems, options.json);
+  if (problems.length > 0) return notRepaired(problems, report, options.json);
 
   for (const [node, value] of planned) node.value = value;
   const text = header(options.css) + graded.value.read.root.toString();
@@ -183,6 +198,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
         (entry) =>
           `${where(entry)}: ${entry.achieved === null ? 'unreadable' : ratio(entry.achieved)} after the repair, needs ${ratio(entry.pair.required)}. A repaired value is also a background here.`,
       ),
+      report,
       options.json,
     );
   }
@@ -205,9 +221,9 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
     return invalid({ ...mapped, expected: 'a file that can be written' });
   }
 
-  const report = buildCheckReport(regraded.value);
+  const repaired = buildCheckReport(regraded.value);
   if (options.json) {
-    return { kind: 'pass', output: reportJson(report, { changes, conflicts: [], file: out }) };
+    return { kind: 'pass', output: reportJson(repaired, { changes, conflicts: [], file: out }) };
   }
   const rows = changes.map(
     (change) =>
@@ -224,9 +240,34 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
       '',
       `Wrote ${out}. ${options.css} is unchanged. Graded again:`,
       '',
-      checkMarkdown(report),
+      checkMarkdown(repaired),
     ].join('\n'),
   };
+}
+
+/**
+ * Whether two paths name one file: the same path, or, when both exist, the same file through
+ * a symlink, a hard link or another spelling on a case-insensitive filesystem.
+ */
+async function sameFile(a: string, b: string): Promise<boolean> {
+  if (resolvePath(a) === resolvePath(b)) return true;
+  try {
+    const [x, y] = await Promise.all([stat(a), stat(b)]);
+    return x.dev === y.dev && x.ino === y.ino;
+  } catch (error) {
+    // A path that cannot be read is not the source; reading or writing it later reports why.
+    if (errorCode(error) !== undefined) return false;
+    throw error;
+  }
+}
+
+/** What `node` paints in every theme where the cascade applies it, through any var(). */
+function paints(read: CssRead, node: Declaration): string[] {
+  return read.themes.flatMap((block, theme) => {
+    if (block.declarations.get(node.prop)?.node !== node) return [];
+    const resolved = resolve(read, theme, node.prop);
+    return [resolved.kind === 'value' ? resolved.text : `unreadable in ${block.theme.name}`];
+  });
 }
 
 function colorText(entry: GradedPair): string {
@@ -259,7 +300,13 @@ function repairAlpha(
   given: Translucent,
   entries: readonly GradedPair[],
 ): { readonly text: string; readonly tightest: number } | undefined {
-  const emitted = formatOklch(given.color);
+  // On the emission lattice first, as an opaque repair is, so the value written is the value
+  // graded, and never in exponent form, as String(1e-7) would print it.
+  const emitted = formatOklch({
+    l: quantizeLightness(given.color.l),
+    c: floorChroma(given.color.c),
+    h: quantizeHue(given.color.h),
+  });
   const color = parseEmittedOklch(emitted);
   if (color === null) {
     throw new Error(`The library emitted a value its own audit cannot read: ${emitted}`);
@@ -358,12 +405,17 @@ async function readExisting(path: string): Promise<Existing> {
   }
 }
 
-function notRepaired(problems: readonly string[], json: boolean): CommandOutcome {
+/** `report` is the stylesheet as it stands, since nothing was written. */
+function notRepaired(
+  problems: readonly string[],
+  report: CheckReport,
+  json: boolean,
+): CommandOutcome {
   const heading = `## Not repaired: ${String(problems.length)} ${problems.length === 1 ? 'conflict' : 'conflicts'}. Nothing written.`;
   return {
     kind: 'unmet',
     output: json
-      ? `${JSON.stringify({ ok: false, changes: [], conflicts: problems, file: null }, null, 2)}\n`
+      ? reportJson(report, { ok: false, changes: [], conflicts: problems, file: null })
       : `${[heading, '', ...problems.map((line) => `- ${line}`)].join('\n')}\n`,
   };
 }

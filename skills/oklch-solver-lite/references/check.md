@@ -33,8 +33,13 @@ Names are property names, not `var(--x)`.
 | Tailwind v4, colours only in `@theme` | `@theme` | none |
 
 A theme selector matches a rule whose selector list contains it, so `:root, .light` counts
-as `:root`. A property a later theme does not declare is taken from the first theme, as the
-browser inherits it from `:root`.
+as `:root`. Every theme after the first also sees the first theme's declarations, as the
+browser applies `:root` and `.dark` together when the class is on `<html>`, where shadcn and
+next-themes put it. Where both declare a property, the one the browser's cascade applies wins:
+`!important` first, then outside `@layer` over inside, then the more specific selector, then
+the later in the file. So a `:root` override written after `.dark` changes dark too, and
+`check` grades it so. If the project puts the dark class on `<body>` instead, say that `check`
+assumes `<html>`.
 
 ## Choosing the pairs
 
@@ -70,15 +75,18 @@ Leave out, and say why if the user asks:
 
 ## What check reads
 
-- Hex, `oklch()`, `rgb()` and `hsl()`, through `var()` chains and their fallbacks.
+- Hex, `oklch()`, `rgb()` and `hsl()`, through `var()` chains and their fallbacks. `rgb()` and
+  `hsl()` channels outside their range are clamped, as the browser clamps them.
 - A **translucent foreground**, such as shadcn's dark `--input: oklch(1 0 0 / 15%)`, is graded
   as painted on that pair's background, as the browser composites it.
 - A **translucent background** fails its row: what shows through it is not in the pair. Pair
   the colour beneath it instead.
 - An `oklch()` outside sRGB is graded as written, with a note.
 - **Not read**, each failing its row with the reason: named colours, `light-dark()`,
-  `color-mix()`, `calc()`, and bare channel lists such as `222 84% 5%`, which Tailwind 3 and
-  older shadcn themes store for `hsl(var(--x))` to wrap.
+  `color-mix()`, `calc()`, an alpha of `none`, and bare channel lists such as `222 84% 5%`,
+  which Tailwind 3 and older shadcn themes store for `hsl(var(--x))` to wrap.
+- A theme's selector inside a `@media` that no theme names, such as `@media screen`, is not
+  read, and is noted. Give a theme that `media` if those colours apply.
 - One file. `@import` is not followed; properties declared only in an imported file count as
   missing. `@import "tailwindcss"` in every Tailwind project gets that note, and is harmless
   when the colours are in this file.
@@ -107,7 +115,7 @@ Then a table, one row per pair:
 why a side could not be graded (`cannot read --x value …: <reason>`, `--x is not declared for
 dark`). An unreadable value is not a failing colour; say which each line is. `## Notes` lists
 what the reader should know about how rows were graded: imports not followed, colours outside
-sRGB, translucent foregrounds.
+sRGB, translucent foregrounds, rules under a `@media` no theme names.
 
 Exit 0 when every pair holds, 1 when any does not, 2 when the stylesheet or pairs file cannot be
 used (each error names a path, what it found and what it expected), 3 for a bug in the CLI.

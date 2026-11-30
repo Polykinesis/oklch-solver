@@ -3,15 +3,21 @@
  * resolve one to the colour text it ends at. For `check`; `audit` keeps its own reader, so
  * its behaviour cannot move with this one.
  *
- * - A theme is the declarations of every block that matches it, merged in source order,
- *   later winning. A rule matches when one of its comma-separated selectors equals the
- *   theme's, after whitespace and quote style are normalised, and its `@media` wrapper
- *   equals the theme's `media` (or it has none, for a theme without). `@layer` and
- *   `@supports` are looked through; a rule inside any other at-rule, or nested in another
- *   rule, is not read. `"selector": "@theme"` reads Tailwind v4 `@theme` blocks, whatever
- *   their options (`inline`, `static`).
- * - A name is looked up in the theme's own declarations, then the first theme's, as the
- *   page inherits from `:root`. `var()` is substituted as text, as CSS does, with its
+ * - A rule matches a theme when one of its comma-separated selectors equals the theme's,
+ *   after whitespace and quote style are normalised, and its `@media` wrapper equals the
+ *   theme's `media` (or it has none, for a theme without). `@layer` and `@supports` are
+ *   looked through; a rule inside any other at-rule, or nested in another rule, is not read,
+ *   and one under a `@media` no theme names is noted. `"selector": "@theme"` reads Tailwind
+ *   v4 `@theme` blocks, whatever their options (`inline`, `static`).
+ * - Every theme after the first sees the first theme's declarations as well as its own, as
+ *   the browser applies `:root` and `.dark` together when the class is on `<html>`, where
+ *   shadcn and next-themes put it. Of a theme's declarations of one property, the one the
+ *   cascade applies wins: `!important` first; then layer, unlayered over layered and later
+ *   layers over earlier, reversed for `!important`; then the theme selector's specificity;
+ *   then the later in the file. A class on `<body>` instead would let the theme's own value
+ *   win whatever the order; that case is not modelled. `@theme` ranks as `:root` in layer
+ *   `theme`, where Tailwind v4 emits it.
+ * - `var()` is substituted as text, as CSS does, each name as the theme sees it, with its
  *   fallback used only when the name is absent. A cycle or an unresolved name is reported.
  * - Not read: `@import`ed files (named in the notes), and anything computed by the browser.
  *   Those are reported by the colour reader, never skipped.
@@ -30,6 +36,7 @@ export interface Declared {
 
 export interface ThemeBlock {
   readonly theme: Theme;
+  /** The declaration the cascade applies for each property in this theme, the first theme's included. */
   readonly declarations: ReadonlyMap<string, Declared>;
 }
 
@@ -75,9 +82,11 @@ export function readCss(css: string, file: string, themes: readonly Theme[]): Pa
     };
   }
 
-  const maps = themes.map(() => new Map<string, Declared>());
+  const entries = themes.map((): Entry[] => []);
   const matched = themes.map(() => false);
   const notes: string[] = [];
+  const layers = layerOrder();
+  let order = 0;
 
   root.walk((node) => {
     if (node.type === 'atrule' && node.name.toLowerCase() === 'import') {
@@ -86,25 +95,44 @@ export function readCss(css: string, file: string, themes: readonly Theme[]): Pa
       );
       return;
     }
-    if (node.type !== 'rule' && !(node.type === 'atrule' && node.name.toLowerCase() === 'theme')) {
+    if (node.type === 'atrule' && node.name.toLowerCase() === 'layer') {
+      layers.register(node);
       return;
     }
+    const isTheme = node.type === 'atrule' && node.name.toLowerCase() === 'theme';
+    if (node.type !== 'rule' && !isTheme) return;
     const context = contextOf(node);
     if (context === undefined) return;
-    themes.forEach((theme, i) => {
-      if (!blockMatches(node, context, theme)) return;
-      matched[i] = true;
-      const map = maps[i];
-      if (map === undefined) return;
-      node.each((child) => {
-        if (child.type !== 'decl' || !child.prop.startsWith('--')) return;
-        map.set(child.prop, {
-          value: child.value,
-          line: child.source?.start?.line ?? 0,
-          node: child,
-        });
+
+    const layer = layers.of(node, isTheme ? ['theme'] : []);
+    const declared: Entry[] = [];
+    node.each((child) => {
+      if (child.type !== 'decl' || !child.prop.startsWith('--')) return;
+      order += 1;
+      declared.push({
+        declared: { value: child.value, line: child.source?.start?.line ?? 0, node: child },
+        important: child.important === true,
+        layer,
+        order,
       });
     });
+
+    let read = false;
+    for (const [i, theme] of themes.entries()) {
+      if (!blockMatches(node, context, theme)) continue;
+      matched[i] = true;
+      read = true;
+      entries[i]?.push(...declared);
+    }
+    if (!read && node.type === 'rule' && context.length > 0 && declared.length > 0) {
+      const selectors = node.selectors.map(normaliseSelector);
+      const named = themes.find((theme) => selectors.includes(normaliseSelector(theme.selector)));
+      if (named !== undefined) {
+        notes.push(
+          `${file} line ${String(node.source?.start?.line ?? 0)} declares ${named.selector} inside @media ${mediaOf(node)}, which no theme names, so check does not read it. Give a theme that media to grade it.`,
+        );
+      }
+    }
   });
 
   const errors: ConfigError[] = [];
@@ -123,7 +151,7 @@ export function readCss(css: string, file: string, themes: readonly Theme[]): Pa
     kind: 'valid',
     value: {
       root,
-      themes: themes.map((theme, i) => ({ theme, declarations: maps[i] ?? new Map() })),
+      themes: themes.map((theme, i) => ({ theme, declarations: cascade(themes, entries, i) })),
       notes,
     },
   };
@@ -159,9 +187,268 @@ function blockMatches(node: Rule | AtRule, media: readonly string[], theme: Them
   return node.selectors.map(normaliseSelector).includes(selector);
 }
 
-/** A name as the theme sees it: its own declaration, then the first theme's. */
+/** The at-rules around a container and the container itself if one, outermost first. */
+function atRulesFrom(container: Container | undefined): readonly AtRule[] {
+  const found: AtRule[] = [];
+  let parent = container;
+  for (let depth = 0; depth < MAX_DEPTH && parent !== undefined; depth += 1) {
+    if (!isAtRule(parent)) break;
+    found.unshift(parent);
+    parent = parent.parent;
+  }
+  return found;
+}
+
+/** The raw `@media` preludes around a rule, outermost first, for a note. */
+function mediaOf(node: Rule): string {
+  return atRulesFrom(node.parent)
+    .filter((at) => at.name.toLowerCase() === 'media')
+    .map((at) => at.params)
+    .join(' and ');
+}
+
+/** One custom-property declaration, with what the cascade ranks it by. */
+interface Entry {
+  readonly declared: Declared;
+  readonly important: boolean;
+  /** Its layer's position, outermost first; see `layerOrder`. */
+  readonly layer: readonly number[];
+  /** Position in the file. */
+  readonly order: number;
+}
+
+interface Ranked extends Entry {
+  readonly specificity: Specificity;
+}
+
+/**
+ * The declaration the cascade applies for each property in theme `index`: the theme's own
+ * and, after the first theme, the first theme's, ranked as `outranks` says. A rule both
+ * themes match counts once, at the higher of the two specificities, as the browser takes
+ * the most specific selector in a list that matches.
+ */
+function cascade(
+  themes: readonly Theme[],
+  entries: readonly (readonly Entry[])[],
+  index: number,
+): ReadonlyMap<string, Declared> {
+  const pool = new Map<Declaration, Ranked>();
+  for (const source of index === 0 ? [0] : [0, index]) {
+    const theme = themes[source];
+    if (theme === undefined) continue;
+    const ranked = specificity(theme.selector);
+    for (const entry of entries[source] ?? []) {
+      const prior = pool.get(entry.declared.node);
+      if (prior === undefined || compareSpecificity(ranked, prior.specificity) > 0) {
+        pool.set(entry.declared.node, { ...entry, specificity: ranked });
+      }
+    }
+  }
+  const winners = new Map<string, Ranked>();
+  for (const entry of pool.values()) {
+    const prop = entry.declared.node.prop;
+    const held = winners.get(prop);
+    if (held === undefined || outranks(entry, held)) winners.set(prop, entry);
+  }
+  return new Map([...winners].map(([prop, entry]) => [prop, entry.declared]));
+}
+
+/** Whether `a` beats `b` in the cascade, both declarations of one property on one element. */
+function outranks(a: Ranked, b: Ranked): boolean {
+  if (a.important !== b.important) return a.important;
+  const layer = compareNumbers(a.layer, b.layer);
+  if (layer !== 0) return a.important ? layer < 0 : layer > 0;
+  const specific = compareSpecificity(a.specificity, b.specificity);
+  if (specific !== 0) return specific > 0;
+  return a.order > b.order;
+}
+
+/** Lexicographic comparison; a shorter array that is a prefix sorts first. */
+function compareNumbers(a: readonly number[], b: readonly number[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return a.length - b.length;
+}
+
+/**
+ * Cascade layers in the order the file first names them. A position is the index of each
+ * layer among its siblings, outermost first, then `Infinity` for declarations directly in
+ * it, so they rank above its sub-layers, as the cascade ranks them. Unlayered is
+ * `[Infinity]`, above every layer. Layers first named in an imported file, such as Tailwind's
+ * `@layer theme, base, components, utilities`, are ordered by where this file first names them.
+ */
+function layerOrder(): {
+  readonly register: (rule: AtRule) => void;
+  readonly of: (node: Rule | AtRule, own: readonly string[]) => readonly number[];
+} {
+  const siblings = new Map<string, Map<string, number>>();
+  const anonymous = new WeakMap<AtRule, string>();
+  let unnamed = 0;
+
+  const segments = (rule: AtRule): readonly string[] => {
+    const name = rule.params.trim();
+    if (name !== '') return name.split('.').map((part) => part.trim());
+    const known = anonymous.get(rule);
+    if (known !== undefined) return [known];
+    // A name no stylesheet can write, so each anonymous layer is its own.
+    unnamed += 1;
+    const fresh = `\u0000anonymous ${String(unnamed)}`;
+    anonymous.set(rule, fresh);
+    return [fresh];
+  };
+
+  const ancestors = (container: Container | undefined): readonly string[] =>
+    atRulesFrom(container)
+      .filter((at) => at.name.toLowerCase() === 'layer')
+      .flatMap((at) => segments(at));
+
+  const add = (path: readonly string[]): number[] => {
+    const at: number[] = [];
+    let key = '';
+    for (const name of path) {
+      let known = siblings.get(key);
+      if (known === undefined) {
+        known = new Map();
+        siblings.set(key, known);
+      }
+      let index = known.get(name);
+      if (index === undefined) {
+        index = known.size;
+        known.set(name, index);
+      }
+      at.push(index);
+      key = `${key}\u0000${name}`;
+    }
+    return at;
+  };
+
+  return {
+    register(rule) {
+      const parent = ancestors(rule.parent);
+      if (rule.nodes === undefined) {
+        for (const name of rule.params.split(',')) {
+          if (name.trim() !== '') add([...parent, ...name.split('.').map((part) => part.trim())]);
+        }
+      } else {
+        add([...parent, ...segments(rule)]);
+      }
+    },
+    of(node, own) {
+      return [...add([...ancestors(node.parent), ...own]), Infinity];
+    },
+  };
+}
+
+/** `[ids, classes, types]`, compared in that order. */
+type Specificity = readonly [number, number, number];
+
+function compareSpecificity(a: Specificity, b: Specificity): number {
+  return compareNumbers(a, b);
+}
+
+/** Pseudo-elements CSS 2 wrote with one colon; they still count as pseudo-elements. */
+const LEGACY_PSEUDO_ELEMENTS = new Set(['before', 'after', 'first-line', 'first-letter']);
+
+/** Pseudo-classes whose specificity is that of their most specific argument. */
+const BY_ARGUMENT = new Set(['is', 'not', 'has', 'matches', '-webkit-any', '-moz-any']);
+
+/**
+ * A theme selector's specificity, by the Selectors 4 rules: `:where()` counts nothing,
+ * `:is()`, `:not()` and `:has()` their most specific argument. `@theme` counts as `:root`,
+ * the selector Tailwind v4 emits it under.
+ */
+export function specificity(selector: string): Specificity {
+  const text = selector.trim();
+  if (text.toLowerCase() === '@theme') return [0, 1, 0];
+  let ids = 0;
+  let classes = 0;
+  let types = 0;
+  let i = 0;
+  // Every branch moves `i` on by at least one, so `text.length` steps reach the end.
+  for (let step = 0; step < text.length && i < text.length; step += 1) {
+    const char = text[i] ?? '';
+    if (char === '#') {
+      ids += 1;
+      i = identEnd(text, i + 1);
+    } else if (char === '.') {
+      classes += 1;
+      i = identEnd(text, i + 1);
+    } else if (char === '[') {
+      classes += 1;
+      i = closingBracket(text, i) + 1;
+    } else if (char === ':') {
+      const element = text[i + 1] === ':';
+      const start = i + (element ? 2 : 1);
+      const end = identEnd(text, start);
+      const name = text.slice(start, end).toLowerCase();
+      const close = text[end] === '(' ? closingParen(text, end) : -1;
+      if (element || LEGACY_PSEUDO_ELEMENTS.has(name)) {
+        types += 1;
+      } else if (close !== -1 && BY_ARGUMENT.has(name)) {
+        const [a, b, c] = mostSpecific(text.slice(end + 1, close));
+        ids += a;
+        classes += b;
+        types += c;
+      } else if (name !== 'where') {
+        classes += 1;
+      }
+      i = close === -1 ? end : close + 1;
+    } else if (/[A-Za-z_\u0080-￿-]/.test(char)) {
+      types += 1;
+      i = identEnd(text, i);
+    } else {
+      // Combinators, whitespace, `*`, `|`: no weight.
+      i += 1;
+    }
+  }
+  return [ids, classes, types];
+}
+
+function mostSpecific(list: string): Specificity {
+  let best: Specificity = [0, 0, 0];
+  let rest = list;
+  for (let guard = 0; guard <= list.length; guard += 1) {
+    const comma = topLevelComma(rest);
+    const one = specificity(comma === -1 ? rest : rest.slice(0, comma));
+    if (compareSpecificity(one, best) > 0) best = one;
+    if (comma === -1) break;
+    rest = rest.slice(comma + 1);
+  }
+  return best;
+}
+
+/** The index after an identifier starting at `start`, escapes included. */
+function identEnd(text: string, start: number): number {
+  let i = start;
+  for (let step = 0; step < text.length && i < text.length; step += 1) {
+    const char = text[i] ?? '';
+    if (char === '\\') i += 2;
+    else if (/[\w\u0080-￿-]/.test(char)) i += 1;
+    else break;
+  }
+  return Math.min(i, text.length);
+}
+
+/** The index of the `]` that closes the `[` at `open`, past quoted strings, or the end. */
+function closingBracket(text: string, open: number): number {
+  let quote = '';
+  for (let i = open + 1; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '\\') i += 1;
+    else if (quote !== '') {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === ']') return i;
+  }
+  return text.length;
+}
+
+/** A name as the theme sees it: the declaration the cascade applies there. */
 function lookup(read: CssRead, theme: number, name: string): Declared | undefined {
-  return read.themes[theme]?.declarations.get(name) ?? read.themes[0]?.declarations.get(name);
+  return read.themes[theme]?.declarations.get(name);
 }
 
 /** `property` resolved for one theme, every `var()` substituted. */

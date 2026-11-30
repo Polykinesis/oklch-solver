@@ -93,15 +93,23 @@ const NOT_READ: readonly (readonly [RegExp, string])[] = [
  * below 1 is read as translucent, with its alpha; the caller decides what it sits on.
  *
  * Anything else is unreadable with a reason, never guessed: named colours, the functions
- * above, and bare channel lists such as `222 84% 5%`, which is how Tailwind 3 and older
- * shadcn themes store a colour for `hsl(var(--x))` to wrap. An `oklch()` outside sRGB is
- * read as written and flagged, since the browser clips it.
+ * above, an alpha of `none`, and bare channel lists such as `222 84% 5%`, which is how
+ * Tailwind 3 and older shadcn themes store a colour for `hsl(var(--x))` to wrap. An
+ * `oklch()` outside sRGB is read as written and flagged, since the browser clips it.
+ * `rgb()` and `hsl()` channels outside their range are clamped, as the browser clamps them
+ * when it parses the value, and a `none` channel among them counts as 0, as it renders.
  */
 export function readCssColor(input: string): CssColorRead {
   const text = input.trim().toLowerCase();
   const unreadable = (reason: string): CssColorRead => ({ kind: 'unreadable', reason });
 
   for (const [pattern, reason] of NOT_READ) if (pattern.test(text)) return unreadable(reason);
+  // culori reads `/ none` as no alpha, which is opaque; the browser renders it as 0.
+  if (/\/\s*none\s*\)$/.test(text)) {
+    return unreadable(
+      'an alpha of none renders as 0, fully transparent; give the alpha as a number',
+    );
+  }
   if (/^-?[\d.]+(deg)?\s+[\d.]+%?\s+[\d.]+%?$/.test(text)) {
     return unreadable(
       'a bare channel list, as Tailwind 3 and older shadcn themes store colours; check reads complete colours such as hsl(222 84% 5%)',
@@ -121,7 +129,14 @@ export function readCssColor(input: string): CssColorRead {
     return unreadable(`not a valid ${opening === '#' ? 'hex colour' : `${opening})`}`);
   }
 
-  const { l, c, h } = toOklch(parsed);
+  const opening = form[1] ?? '';
+  const srgb = opening.startsWith('rgb') || opening.startsWith('hsl');
+  const rgb = srgb ? toRgb(parsed) : undefined;
+  const { l, c, h } = toOklch(
+    rgb === undefined
+      ? parsed
+      : { mode: 'rgb', r: channel(rgb.r), g: channel(rgb.g), b: channel(rgb.b) },
+  );
   if (!Number.isFinite(l) || !Number.isFinite(c))
     return unreadable('no numeric lightness or chroma');
   const color = asOklch(l, c, h);
@@ -129,6 +144,14 @@ export function readCssColor(input: string): CssColorRead {
   return parsed.alpha !== undefined && parsed.alpha < 1
     ? { kind: 'translucent', color, alpha: Math.max(0, parsed.alpha), outOfGamut }
     : { kind: 'color', color, outOfGamut };
+}
+
+/**
+ * An sRGB channel as the browser holds it: clamped to [0, 1], and 0 for `none`, which
+ * culori leaves undefined although its types say number.
+ */
+function channel(value: number): number {
+  return Number.isFinite(value) ? clamp01(value) : 0;
 }
 
 /**

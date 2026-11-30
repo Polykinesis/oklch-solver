@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CssRead, Resolution } from './css-read.ts';
-import { readCss, resolve } from './css-read.ts';
+import { readCss, resolve, specificity } from './css-read.ts';
 import type { Theme } from './pairs.ts';
 
 const LIGHT: Theme = { name: 'light', selector: ':root' };
@@ -91,6 +91,151 @@ describe('readCss', () => {
     expect(css.notes).toEqual([
       'styles.css imports "base.css", which check does not read; properties declared only there count as missing.',
     ]);
+  });
+
+  it('notes a theme selector under a @media no theme names, and does not read it', () => {
+    const css = read(':root { --fg: #000; }\n@media screen {\n  :root { --fg: #999; }\n}', [LIGHT]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#000');
+    expect(css.notes).toEqual([
+      'styles.css line 3 declares :root inside @media screen, which no theme names, so check does not read it. Give a theme that media to grade it.',
+    ]);
+  });
+
+  it('does not note a @media rule that a theme reads, or one no theme selector is in', () => {
+    const dark: Theme = { name: 'dark', selector: ':root', media: '(prefers-color-scheme: dark)' };
+    const css = read(
+      ':root { --fg: #000; }\n@media (prefers-color-scheme: dark) { :root { --fg: #fff; } }\n' +
+        '@media screen { .card { --fg: #999; } }',
+      [LIGHT, dark],
+    );
+    expect(css.notes).toEqual([]);
+  });
+});
+
+describe('the cascade', () => {
+  const DARK_MEDIA: Theme = {
+    name: 'dark',
+    selector: ':root',
+    media: '(prefers-color-scheme: dark)',
+  };
+
+  it('lets a later :root beat .dark, as it does with the class on <html>', () => {
+    const css = read(':root { --fg: #000; }\n.dark { --fg: #fff; }\n:root { --fg: #111; }');
+    expect(text(resolve(css, 0, '--fg'))).toBe('#111');
+    expect(text(resolve(css, 1, '--fg'))).toBe('#111');
+  });
+
+  it('lets a later plain :root beat the dark @media block', () => {
+    const css = read(
+      ':root { --fg: #000; }\n@media (prefers-color-scheme: dark) { :root { --fg: #fff; } }\n:root { --fg: #111; }',
+      [LIGHT, DARK_MEDIA],
+    );
+    expect(text(resolve(css, 1, '--fg'))).toBe('#111');
+  });
+
+  it('lets a more specific theme selector win whatever the order', () => {
+    const dark: Theme = { name: 'dark', selector: 'html.dark' };
+    const css = read(':root { --fg: #000; }\nhtml.dark { --fg: #fff; }\n:root { --fg: #111; }', [
+      LIGHT,
+      dark,
+    ]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#111');
+    expect(text(resolve(css, 1, '--fg'))).toBe('#fff');
+  });
+
+  it('lets a :where() theme lose to :root, which outweighs it', () => {
+    const dark: Theme = { name: 'dark', selector: ':where(.dark)' };
+    const css = read(':root { --fg: #000; }\n:where(.dark) { --fg: #fff; }', [LIGHT, dark]);
+    expect(text(resolve(css, 1, '--fg'))).toBe('#000');
+  });
+
+  it('counts a rule both themes match once, at the more specific selector', () => {
+    const css = read(':root { --fg: #000; }\n:root, .dark { --fg: #fff; }');
+    expect(text(resolve(css, 0, '--fg'))).toBe('#fff');
+    expect(text(resolve(css, 1, '--fg'))).toBe('#fff');
+  });
+
+  it('lets !important beat a later declaration', () => {
+    const css = read(':root { --fg: #999 !important; }\n:root { --fg: #000; }', [LIGHT]);
+    const fg = resolve(css, 0, '--fg');
+    expect(fg).toMatchObject({ kind: 'value', text: '#999' });
+    if (fg.kind === 'value') expect(fg.holder.line).toBe(1);
+  });
+
+  it('lets an unlayered declaration beat a later layered one', () => {
+    const css = read(':root { --fg: #999; }\n@layer base { :root { --fg: #000; } }', [LIGHT]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#999');
+  });
+
+  it('orders layers by where the file first names them, a statement included', () => {
+    const css = read(
+      '@layer a, b;\n@layer b { :root { --fg: #000; } }\n@layer a { :root { --fg: #999; } }',
+      [LIGHT],
+    );
+    expect(text(resolve(css, 0, '--fg'))).toBe('#000');
+  });
+
+  it('reverses layer order for !important, and puts unlayered !important last', () => {
+    const layered = read(
+      '@layer a, b;\n@layer b { :root { --fg: #000 !important; } }\n@layer a { :root { --fg: #999 !important; } }',
+      [LIGHT],
+    );
+    expect(text(resolve(layered, 0, '--fg'))).toBe('#999');
+    const unlayered = read(
+      ':root { --fg: #000 !important; }\n@layer a { :root { --fg: #999 !important; } }',
+      [LIGHT],
+    );
+    expect(text(resolve(unlayered, 0, '--fg'))).toBe('#999');
+  });
+
+  it("ranks a layer's own declarations above its sub-layers", () => {
+    const css = read('@layer a { :root { --fg: #000; } @layer b { :root { --fg: #999; } } }', [
+      LIGHT,
+    ]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#000');
+  });
+
+  it('treats each anonymous layer as its own, the later above the earlier', () => {
+    const css = read('@layer { :root { --fg: #999; } }\n@layer { :root { --fg: #111; } }', [LIGHT]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#111');
+  });
+
+  it('ranks @theme in layer theme, so an unlayered .dark beats it in any order', () => {
+    const tailwind: Theme = { name: 'tailwind', selector: '@theme' };
+    const css = read('.dark { --fg: #fff; }\n@theme { --fg: #000; }', [tailwind, DARK]);
+    expect(text(resolve(css, 0, '--fg'))).toBe('#000');
+    expect(text(resolve(css, 1, '--fg'))).toBe('#fff');
+  });
+
+  it('resolves each var() hop to the declaration the cascade applies in that theme', () => {
+    const css = read(
+      ':root { --fg: var(--ink); --ink: #000; }\n.dark { --ink: #fff; }\n:root { --ink: #111; }',
+    );
+    expect(text(resolve(css, 0, '--fg'))).toBe('#111');
+    expect(text(resolve(css, 1, '--fg'))).toBe('#111');
+  });
+});
+
+describe('specificity', () => {
+  it.each([
+    [':root', [0, 1, 0]],
+    ['.dark', [0, 1, 0]],
+    ['[data-theme="dark"]', [0, 1, 0]],
+    ['[data-x="a]b"]', [0, 1, 0]],
+    ['html.dark', [0, 1, 1]],
+    [':root.dark', [0, 2, 0]],
+    ['#app', [1, 0, 0]],
+    [':where(.dark)', [0, 0, 0]],
+    [':is(.a, #b)', [1, 0, 0]],
+    [':not(.a)', [0, 1, 0]],
+    ['a:hover', [0, 1, 1]],
+    ['html::before', [0, 0, 2]],
+    ['p:first-line', [0, 0, 2]],
+    ['div > p', [0, 0, 2]],
+    ['*', [0, 0, 0]],
+    ['@theme', [0, 1, 0]],
+  ] as const)('%s is %j', (selector, expected) => {
+    expect(specificity(selector)).toEqual(expected);
   });
 });
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -261,6 +261,97 @@ describe('check --fix', () => {
     expect(await fix(paths, paths.css)).toMatchObject({
       kind: 'invalid',
       errors: [{ path: '--out', expected: 'a path other than the stylesheet' }],
+    });
+  });
+
+  it('refuses --out that reaches the source through a symlink or a hard link', async () => {
+    // A source that carries the header, as a copy swapped into place does, would otherwise
+    // pass the check that guards a foreign file.
+    const source = `/* Repaired by oklch-solver check --fix from old.css. */\n${CSS}`;
+    const paths = await files(source);
+    const linked = join(dir, 'linked.css');
+    const hard = join(dir, 'hard.css');
+    await symlink(paths.css, linked);
+    await link(paths.css, hard);
+    for (const out of [linked, hard]) {
+      expect(await fix(paths, out)).toMatchObject({
+        kind: 'invalid',
+        errors: [{ path: '--out', expected: 'a path other than the stylesheet' }],
+      });
+    }
+    expect(await readFile(paths.css, 'utf8')).toBe(source);
+  });
+
+  it('writes nothing for a value whose var() another theme resolves past', async () => {
+    // Light falls back to #999; dark declares --brand, so the same declaration paints #fff
+    // there. A literal in its place would change dark, which no failing pair asked for.
+    const css =
+      ':root { --fg: var(--brand, #999); --bg: #fff; }\n.dark { --brand: #fff; --bg: #000; }';
+    const pairs = {
+      themes: [
+        { name: 'light', selector: ':root' },
+        { name: 'dark', selector: '.dark' },
+      ],
+      pairs: [{ label: 'Text', foreground: '--fg', background: '--bg', kind: 'large-text' }],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fix(paths);
+    expect(outcome.kind).toBe('unmet');
+    if (outcome.kind === 'unmet') {
+      expect(outcome.output).toContain(
+        '--fg (line 1): its value, var(--brand, #999), goes through var() and paints different colours in different themes (#999, #fff)',
+      );
+    }
+    expect(await readdir(dir)).toEqual(['pairs.json', 'styles.css']);
+  });
+
+  it('repairs the !important declaration the browser paints, and keeps it important', async () => {
+    const css = ':root { --fg: #999 !important; --bg: #fff; }\n:root { --fg: #888; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [{ label: 'Text', foreground: '--fg', background: '--bg', kind: 'text' }],
+    };
+    const paths = await files(css, pairs);
+    expect((await fix(paths)).kind).toBe('pass');
+    const copy = join(dir, 'styles.fixed.css');
+    const lines = (await readFile(copy, 'utf8')).split('\n');
+    expect(lines[1]).toMatch(/^:root \{ --fg: oklch\([\d.]+ 0 0\) !important; --bg: #fff; \}$/);
+    expect(lines[2]).toBe(':root { --fg: #888; }');
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+  });
+
+  it('writes a translucent repair on the emission lattice, whatever chroma it was given', async () => {
+    const css = ':root { --fg: oklch(0.50004 0.0000001 200.004 / 30%); --bg: #fff; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [{ label: 'Text', foreground: '--fg', background: '--bg', kind: 'text' }],
+    };
+    const paths = await files(css, pairs);
+    expect((await fix(paths)).kind).toBe('pass');
+    const fixed = await readFile(join(dir, 'styles.fixed.css'), 'utf8');
+    expect(fixed).toMatch(/--fg: oklch\(0\.5 0 200 \/ \d+%\);/);
+  });
+
+  it('gives check’s report with the conflicts as JSON when it writes nothing', async () => {
+    const css = ':root { --fg: #777777; --white: #ffffff; --black: #000000; }';
+    const pairs = {
+      themes: [{ name: 'light', selector: ':root' }],
+      pairs: [
+        { label: 'On white', foreground: '--fg', background: '--white', kind: 'text' },
+        { label: 'On black', foreground: '--fg', background: '--black', kind: 'text' },
+      ],
+    };
+    const paths = await files(css, pairs);
+    const outcome = await fixCommand({ ...paths, out: undefined, json: true });
+    if (outcome.kind !== 'unmet') return expect.fail(outcome.kind);
+    const json: unknown = JSON.parse(outcome.output);
+    expect(json).toMatchObject({
+      ok: false,
+      themes: [{ theme: 'light', checked: 2 }],
+      notes: [],
+      changes: [],
+      conflicts: [expect.stringContaining('--fg (line 1): no lightness clears')],
+      file: null,
     });
   });
 

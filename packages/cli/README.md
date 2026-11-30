@@ -175,15 +175,24 @@ sits on which:
 
 Every pair is graded in every theme. What it reads:
 
-- Hex, `oklch()`, `rgb()` and `hsl()`, through `var()` chains and fallbacks. A property a theme
-  does not declare is taken from the first theme, as the browser inherits it from `:root`.
+- Hex, `oklch()`, `rgb()` and `hsl()`, through `var()` chains and fallbacks. `rgb()` and
+  `hsl()` channels outside their range are clamped, as the browser clamps them.
+- Which declaration wins, as the browser's cascade decides it. Every theme after the first
+  sees the first theme's declarations as well as its own, as it does with the theme's class or
+  attribute on `<html>`, where shadcn and next-themes put it. Of those, `!important` wins first,
+  then a declaration outside any `@layer` over one inside (layers ranked by where the file
+  first names them, reversed for `!important`), then the more specific theme selector, then the
+  later in the file. So a `:root` override written after `.dark` changes dark too, as it does
+  in the browser. `@theme` ranks as `:root` in Tailwind's `theme` layer. A class on `<body>`
+  instead, which would let the theme's own value win, is not modelled.
 - A translucent foreground is graded as painted on its pair's background, mixed in
   gamma-encoded sRGB as browsers composite. A translucent background fails its row: what
   shows through it is not in the pair.
 - Anything else fails its row with the reason, never skipped: named colours, `light-dark()`,
-  `color-mix()`, `calc()`, and bare channel lists such as `222 84% 5%`. An `oklch()` outside
-  sRGB is graded as written, with a note.
-- One file. `@import` is not followed, and is noted.
+  `color-mix()`, `calc()`, an alpha of `none`, and bare channel lists such as `222 84% 5%`. An
+  `oklch()` outside sRGB is graded as written, with a note.
+- One file. `@import` is not followed, and is noted. So is a theme's selector inside a
+  `@media` no theme names, which is not read.
 
 The report is a section per theme: `## light: 5 of 7 pairs hold`, a table of every pair with
 what each side resolved to, what it needs and what it achieves (floored), `### Unmet`, and
@@ -196,13 +205,16 @@ it cannot use, including a theme that matches no block.
 - Pairs are grouped by the declaration that holds each foreground's colour, past `var()` hops.
   That value is solved against every background it is paired with, passing pairs included, to
   the highest ratio among them plus 0.1, keeping its hue and as much chroma as sRGB allows.
+  One that paints different colours in different themes through `var()`, a fallback another
+  theme skips included, is a conflict, since replacing it would change them all.
 - A translucent value keeps its colour; its alpha is raised to the lowest whole percent that
   clears every pair it is in. One that would have to become opaque is a conflict.
 - Backgrounds never move. Repaired values are written as `oklch()`, under a one-line header.
 - The copy is graded again by `check`, and written only if every pair then holds. Otherwise
   nothing is written, each conflict is named, and the exit is 1.
-- An existing copy is replaced only if it carries that header; `--out` on the source or on any
-  other existing file is exit 2.
+- An existing copy is replaced only if it carries that header; `--out` on the source, by any
+  path (a symlink, a hard link, another spelling of it), or on any other existing file is
+  exit 2.
 
 ```text
 $ oklch-solver check app/globals.css pairs.json --fix --key <key>
@@ -326,7 +338,8 @@ failures, failureLines }] }`; `solve` adds `files`, the paths written. Each row 
 `before` and `after` are `{ css, l, c, h, ratio }`; without a key,
 `{ ok, given, against, required, before, keyRequired }`. `check` prints `{ ok, themes: [{ theme,
 checked, holding, rows, failureLines }], notes }`; `--fix` adds `changes` (`{ property, line,
-before, after, tightest }`), `conflicts` and `file`. Invalid input and a refused key print
+before, after, tightest }`), `conflicts` and `file`. On a conflict `themes` grades the
+stylesheet as it stands, `changes` is empty and `file` is null. Invalid input and a refused key print
 `{ ok: false, errors: [{ path, got, expected, hint? }] }`.
 
 ## The key
@@ -337,8 +350,9 @@ paid `oklch-solver` skill supplies it; every command accepts it and ignores it w
 paid is asked for, so the skill can always pass it.
 
 The key is signed by Polykinesis and checked offline against a public key in this package: no
-network, no account, no environment variable. Each key works through a date and is replaced
-before then; the paid skill always carries the current one. A refusal says why and exits 4:
+network, no account, no environment variable. A key covers every CLI release dated on or
+before its date, so an installed version keeps working; a later release comes with a new key
+in an update of the paid skill. A refusal says why and exits 4:
 
 ```text
 error: --mode: got "dark" without --key, expected a key from the paid oklch-solver skill
