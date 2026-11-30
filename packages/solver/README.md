@@ -39,8 +39,8 @@ const result = audit(light, config);
 ```
 
 `buildTokens` returns a `TokenSet`: `mode`, a `Map` of name to `Token` (`name`, `color`,
-`css`), and `outcomes`, a `Map` of name to `SolveOutcome` for every token that was solved
-rather than placed. `audit` re-derives every constraint from each token's `css` string and
+`css`), and `outcomes`, a `Map` of name to `TokenOutcome` for every token that was solved or
+kept rather than placed. `audit` re-derives every constraint from each token's `css` string and
 returns how many it checked and which failed. Thirteen tokens and eighteen constraints here;
 with no semantic roles, a single product. The default config in `defaultConfig` (three
 products, four roles) gives 29 tokens and 46 constraints per theme.
@@ -53,6 +53,30 @@ for (const failure of result.failures) console.log(describeFailure(failure));
 // 'App on its tint: no token named accent-app-on-muted'
 // 'Label on App: cannot read on-accent value #ffffff'
 ```
+
+## Keep a brand colour
+
+Give a product its brand colour's own `lightness` and the accent keeps it, put on the emission
+lattice, wherever it already reads 4.5:1 against every surface and under `on-accent`. Where it
+does not, it is solved starting from that lightness, so it moves only as far as it must. Each
+theme decides on its own:
+
+```ts
+const brand: SolverConfig = {
+  ...config,
+  products: [{ key: 'app', name: 'App', hue: 262.88, chroma: 0.2152, lightness: 0.5461 }],
+};
+
+buildTokens(brand, 'light').outcomes.get('accent-app');
+// { kind: 'kept', color: { l: 0.5461, c: 0.2152, h: 262.88 }, required: 4.5, achieved: 4.8519… }
+buildTokens(brand, 'dark').outcomes.get('accent-app');
+// { kind: 'satisfied', color: { l: 0.6472, c: 0.1879, h: 262.88 }, required: 4.6, achieved: 4.6018… }
+```
+
+A kept colour's `required` is WCAG's 4.5, not a solve target: there is no headroom, because the
+colour is the brand's own. `accent-<key>-hover` and `-on-muted` derive from it as from a solved
+accent. Without `lightness`, the accent is solved from the usual start, and the set is the
+same as before the field existed.
 
 ## Solve one colour
 
@@ -131,7 +155,7 @@ Nine fixed tokens, four per product, two per semantic role:
 | `border` | Placed, decorative, no constraint. |
 | `border-strong` | Solved to 3.05 against all three surfaces. |
 | `on-accent` | Fixed: white in light mode, `surface-0` in dark; audited at 4.5 on every accent and hover. |
-| `accent-<key>` | Solved to 4.6 against all three surfaces, so it works as text. |
+| `accent-<key>` | Solved to 4.6 against all three surfaces, so it works as text. With `lightness`, kept as given where it reads 4.5 against the surfaces and `on-accent`. |
 | `accent-<key>-hover` | Placed relative to the accent. |
 | `accent-<key>-muted` | Placed tint. |
 | `accent-<key>-on-muted` | Solved to 4.6 against the muted tint, starting from the hover lightness. A solve that already passes where it starts stays there, so this often equals the hover value. |
@@ -162,8 +186,9 @@ each with a stable `id`, a user-facing `label`, and the `required` ratio.
 | `defaultConfig` | Three products, four roles. What the CLI's `init` writes. |
 
 Types: `SolverConfig`, `NeutralInput`, `ProductInput`, `SemanticInput`, `Mode`, `Oklch`,
-`LinearRgb`, `Token`, `TokenSet`, `SolveRequest`, `SolveOutcome`, `AuditResult`,
-`AuditFailure`, `Constraint`, `ConstraintKind`, and the token-name template types.
+`LinearRgb`, `Token`, `TokenSet`, `SolveRequest`, `SolveOutcome`, `KeptOutcome`,
+`TokenOutcome`, `AuditResult`, `AuditFailure`, `Constraint`, `ConstraintKind`, and the
+token-name template types.
 
 The library does not validate its input; `chroma` above 0.4 or a `key` that is not a slug
 produces a set that is wrong rather than an error, and two products with the same `key`
