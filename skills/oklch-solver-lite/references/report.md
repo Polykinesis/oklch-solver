@@ -39,8 +39,11 @@ row.
 - accent-app could not reach its 4.6:1 target by moving lightness. It stops at L 0.02. Lower its chroma or change its hue.
 ```
 
-No lightness in range reaches the target. Lower that entry's `chroma` or move its `hue`
-in the config, and solve again.
+No lightness in range reaches the target. The line ends with what to change: in a light
+theme, that entry's `chroma` or `hue` in the config. Do that and solve again. When every
+pair that token is on still holds, the line ends "Every pair still meets WCAG; nothing has to
+change" instead: the token missed its own target, not WCAG, and needs no change, even if
+other lines fail.
 
 ## Unmet
 
@@ -60,6 +63,8 @@ when a token is missing from the file.
 ## JSON
 
 Add `--json` for the same data as one object on stdout: `ok`, then `modes[]`, each with
-`mode`, `checked`, `unmet`, `rows[]`, `failures[]` and `failureLines[]`. `solve` adds
-`files[]`, the paths written. Invalid input with `--json` prints
+`mode`, `checked`, `unmet`, `rows[]`, `failures[]`, `failureLines[]` and `clampedLines[]`,
+the lines above word for word. Each row carries `achieved`, the raw ratio, and
+`achievedText`, the Achieved cell: quote `achievedText`, which is floored, never a rounded
+`achieved`. `solve` adds `files[]`, the paths written. Invalid input with `--json` prints
 `{ "ok": false, "errors": [{ "path", "got", "expected", "hint" }] }` and exits 2.

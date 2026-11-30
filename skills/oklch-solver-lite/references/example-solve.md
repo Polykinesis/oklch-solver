@@ -14,7 +14,7 @@ oklch-solver fit '#2563eb' --against '#ffffff' --json
 From the `fit` JSON, `before` reads:
 
 ```json
-"before": { "css": "oklch(0.5461 0.2152 262.88)", "l": 0.5461, "c": 0.2152, "h": 262.88, "ratio": 5.169639380421437 }
+"before": { "css": "oklch(0.5461 0.2152 262.88)", "l": 0.5461, "c": 0.2152, "h": 262.88, "ratio": 5.169639380421437, "ratioText": "5.16:1" }
 ```
 
 So `hue` is 262.88, `chroma` is 0.2152 and `lightness` is 0.5461. Edit

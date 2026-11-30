@@ -31,8 +31,49 @@ describe('parsePairs', () => {
           { ...valid.pairs[0], required: 4.5 },
           { ...valid.pairs[1], required: 3 },
         ],
+        ignore: [],
       },
     });
+  });
+
+  it('reads ignored properties with their reasons', () => {
+    const ignore = [{ property: '--color-divider', reason: 'Table rules; decorative.' }];
+    const result = parsePairs({ ...valid, ignore });
+    if (result.kind === 'invalid') return expect.fail(JSON.stringify(result.errors));
+    expect(result.value.ignore).toEqual(ignore);
+  });
+
+  it('refuses an ignored property that a pair grades, one ignored twice, or no reason', () => {
+    const twice = errorsOf({
+      ...valid,
+      ignore: [
+        { property: '--color-divider', reason: 'Decorative.' },
+        { property: '--color-divider', reason: 'Again.' },
+      ],
+    });
+    expect(twice).toEqual([
+      expect.objectContaining({
+        path: 'ignore[1].property',
+        expected: 'each ignored property once',
+        hint: 'ignore[0] already names --color-divider.',
+      }),
+    ]);
+
+    const paired = errorsOf({
+      ...valid,
+      ignore: [{ property: '--color-bg', reason: 'Page background.' }],
+    });
+    expect(paired).toEqual([
+      expect.objectContaining({
+        path: 'ignore[0].property',
+        expected: 'a property that no pair names',
+        hint: 'pairs[0] grades --color-bg, so it cannot also be ignored.',
+      }),
+    ]);
+
+    expect(
+      errorsOf({ ...valid, ignore: [{ property: '--color-divider', reason: '' }] })[0]?.path,
+    ).toBe('ignore[0].reason');
   });
 
   it('holds the WCAG ratios, with no free-form option', () => {
@@ -101,8 +142,8 @@ describe('parsePairs', () => {
 describe('pairsJsonSchema', () => {
   it('targets draft-07 and closes every object', () => {
     expect(pairsJsonSchema.$schema).toBe('http://json-schema.org/draft-07/schema#');
-    // The root, a theme, a pair.
-    expect(JSON.stringify(pairsJsonSchema).match(/"additionalProperties":false/g)).toHaveLength(3);
+    // The root, a theme, a pair, an ignored property.
+    expect(JSON.stringify(pairsJsonSchema).match(/"additionalProperties":false/g)).toHaveLength(4);
     expect(JSON.stringify(pairsJsonSchema)).not.toContain('readOnly');
   });
 });

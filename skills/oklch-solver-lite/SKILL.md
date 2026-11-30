@@ -6,10 +6,15 @@ description: Solves an accessible OKLCH colour palette from brand colours so eve
 # oklch-solver lite
 
 Turns brand colours into a light theme of CSS colour tokens whose contrast is solved, not
-guessed, then proves it with an audit, and grades a palette the project already has. Never
-compute contrast, lightness or OKLCH values yourself: the CLI does the maths and its report is
-the evidence. When you quote a ratio from `--json`, floor it to two places, as the report
-does: 5.1696 is 5.16:1, never 5.17:1.
+guessed, then proves it with an audit, and grades a palette the project already has. The CLI
+decides; you run it and relay what it says. Three rules hold in every workflow:
+
+- **The CLI computes every number.** Never work out contrast, lightness or OKLCH yourself,
+  not even for one colour: `oklch-solver fit '<colour>' --against '<background>' --json`
+  reads it. Quote a ratio by its text field as given (`ratioText`, `achievedText`), which is
+  floored as the report floors it: 5.1696 is 5.16:1, never 5.17:1.
+- **Never edit `tokens.css`, and never offer to.** Edit the config and solve again.
+- **Your reply includes the report the CLI printed, unchanged.** It is the evidence.
 
 If the `oklch-solver` skill is also available in this session, load it and use it for the
 whole task instead of this one. It does everything this skill does, plus dark themes, Tailwind
@@ -29,32 +34,35 @@ Node 22.13 or later. Below, `oklch-solver` means that full npx command.
 
 1. **Ask for intent** if it is not already clear: the brand colour of each product (hex
    or `oklch()`), what each is called, and where tokens should live (default `tokens/`).
-2. **Write the config** with `oklch-solver init`. It creates `oklch-solver.json` and
-   never overwrites one that exists; if one exists, edit it instead.
-3. **Read each brand colour.** Quote hex, or the shell drops it:
-   `oklch-solver fit '#2563eb' --against '#ffffff' --json`, then take `before.h`,
-   `before.c` and `before.l` as the product's `hue`, `chroma` and `lightness`. This reads
-   the colour; its exit code only says whether the colour as given passes on white, so
-   ignore it here, and ignore the `keyRequired` line.
-4. **Edit the config**: one `products` entry per brand colour, `neutral.hue` set to the
-   main brand hue for tinted greys, `semantics` kept unless the user asks otherwise. Keys
-   are lowercase slugs. `lightness` keeps the brand colour where it passes ("The brand
-   colour" below); leave it out only if the user wants the solver to choose. Every other
-   lightness is the solver's. Fields and ranges: "The config" below.
-5. **Solve:** `oklch-solver solve oklch-solver.json --mode light --format css --out tokens`.
-6. **Act on the exit code:**
+2. **Write the config from the brand colours**, one `--brand key=colour` per product, the
+   key a lowercase slug. Quote each, or the shell drops the `#`:
+   `oklch-solver init --brand 'app=#2563eb' --detect`. It reads each colour exactly as
+   `fit` reads it and keeps its lightness, names the product after the key, tints the greys
+   with the first brand's hue, and prints what it read and the command to run next. It
+   never overwrites: if `oklch-solver.json` exists, edit it instead, reading each brand with
+   `oklch-solver fit '<colour>' --against '#ffffff' --json` and taking `before.h`,
+   `before.c` and `before.l` as `hue`, `chroma` and `lightness`.
+3. **Review the config**: rename a product if the key does not say it (`name` is shown in
+   failure lines), and keep `semantics` unless the user asks otherwise. Fields and ranges:
+   "The config" below. Leave the values `init` read as they are.
+4. **Solve** with the command `init` printed:
+   `oklch-solver solve oklch-solver.json --out tokens`.
+5. **Act on the exit code:**
    - `0`: every constraint holds and `tokens/tokens.css` was written.
    - `1`: a constraint is unmet and nothing was written. See Workflow 3.
    - `2`: the config or arguments are invalid. Each error gives a path, what was found,
      what was expected, and often a hint. Fix exactly that and re-run.
    - `3`: a bug in the CLI. Show the user the output; do not work around it.
    - `4`: a paid feature was asked for. This workflow never needs one, so the command is
-     wrong: re-run exactly the command in step 5.
-7. **Paste the report** from stdout into your reply or the PR, unchanged, then say in one
+     wrong: re-run exactly the command in step 4.
+6. **Paste the report** from stdout into your reply or the PR, unchanged, then say in one
    or two sentences where the file is. How to read it: "Reading the report" below.
 
-Tell the user to import `tokens/tokens.css` once at the root of their styles, and to edit
-the config and re-run rather than editing the file.
+`tokens/tokens.css` is imported once at the root of the styles. If you wire it in, check the
+wiring: `oklch-solver audit tokens/tokens.css oklch-solver.json --stylesheet <stylesheet>`
+fails, with the line, when the stylesheet does not import it or still declares a property
+it declares, which would override the graded value. Tell the user to edit the config and
+re-run rather than editing the file.
 
 ## Workflow 2: audit a tokens.css
 
@@ -79,8 +87,10 @@ missing or unreadable tokens as contrast failures.
 ## Workflow 3: a solve that does not pass
 
 Read `### Clamped` and `### Unmet` in the report. A clamped token could not reach its
-target at any lightness. Lower that entry's `chroma` a little, or move its `hue`, then
-solve again. Change one entry at a time and say what you changed and why.
+target at any lightness, and its line says what to change: usually that entry's `chroma`, a
+little lower, or its `hue`. Do what the line says, solve again, and change one entry at a
+time, saying what you changed and why. A line that ends "nothing has to change" needs
+nothing: every pair that token is on still meets WCAG. Act on the other lines.
 
 ## Workflow 4: check a palette the solver did not write
 
@@ -91,15 +101,20 @@ such as Lighthouse reported contrast failures:
 1. **Find the stylesheet** that declares the colour custom properties, often
    `app/globals.css`, `src/index.css` or `tokens.css`. `check` reads one file and does not
    follow `@import`.
-2. **Find the themes**: the rule that declares each theme's colours. shadcn uses `:root` and
-   `.dark`; others use `[data-theme="dark"]` or `:root` inside
-   `@media (prefers-color-scheme: dark)`.
-3. **Write `pairs.json`** beside the stylesheet: the themes, then each foreground on each
-   background it is painted on, found in the components rather than by pairing everything.
-   Each pair is `text` (4.5:1), `large-text` (3:1) or `non-text` (3:1, for input borders and
-   focus rings). Leave out decorative borders and dividers. Format, a starting list for
-   shadcn and what to leave out: `references/check.md`.
-4. **Run** `oklch-solver check app/globals.css pairs.json`.
+2. **Draft the pairs**: `oklch-solver pairs app/globals.css`. It finds the themes, drafts a
+   pair for each foreground the stylesheet's names put on a background (shadcn/ui's, and
+   any `--x-foreground` on its `--x`), ignores decorative borders, and writes `pairs.json`
+   beside the stylesheet. It never overwrites one: if `pairs.json` exists, review it and go
+   to step 4. It prints each pair with why it is there, then every colour property it could
+   not classify.
+3. **Classify what it could not**, from the components, for each property it lists: search
+   the markup for it (`grep -rn "chart-1" app components src`). Where it is painted on a
+   background, add that pair: `text` (4.5:1), `large-text` (3:1) or `non-text` (3:1, for
+   focus rings, input borders and icons or chart marks that carry meaning). Where nothing
+   paints it, or it is decorative, add it under `ignore` with the reason. Remove any drafted
+   pair the components never paint together. Format: `references/check.md`.
+4. **Run** the command `pairs` printed: `oklch-solver check app/globals.css app/pairs.json`.
+   Its Notes name any colour still neither paired nor ignored; classify it and run again.
 5. **Act on the exit code**: `0` every pair holds; `1` a pair fails or a side could not be
    read; `2` the stylesheet or pairs file cannot be used, so fix exactly what each error
    names and re-run; `3` a bug in the CLI.
@@ -122,8 +137,8 @@ quoting `before.css` from `fit` and the `--accent-<key>` value in `tokens.css`.
 
 If the user needs the colour as given even so, say plainly that it fails where it is used for
 text or controls. To show its ratio on a background, `oklch-solver fit '<colour>' --against
-'<background>' --json` gives `before.ratio`; quote it floored, and ignore the exit code and the
-`keyRequired` line. For a logo or other brand mark, suggest a token of their own outside
+'<background>' --json` gives it as `before.ratioText`; quote that, and ignore the exit code
+and the `keyRequired` line. For a logo or other brand mark, suggest a token of their own outside
 `tokens.css`, such as `--brand: #2563eb`, kept off text and controls. Do not offer to put it in
 `--accent-<key>`: not by editing `tokens.css`, not by overriding it in another stylesheet, and
 not by a script that re-applies it after each solve. Each ships a colour the audit never reads,
@@ -197,5 +212,6 @@ failing pair, one line each: a ratio and what it needs, `cannot read <token> val
 for a value that is not `oklch(L C H)`, or `no token named <token>` for a missing one.
 
 `--json` gives the same data as one object: `ok`, then `modes[]` with `mode`, `checked`,
-`unmet`, `rows[]`, `failures[]` and `failureLines[]`; `solve` adds `files[]`. Invalid input
-prints `{ "ok": false, "errors": [...] }` and exits 2.
+`unmet`, `rows[]`, `failures[]`, `failureLines[]` and `clampedLines[]`; `solve` adds
+`files[]`. Each row's `achievedText` is its Achieved cell; quote that, not `achieved`.
+Invalid input prints `{ "ok": false, "errors": [...] }` and exits 2.

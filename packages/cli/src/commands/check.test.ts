@@ -78,6 +78,7 @@ describe('gradeCss', () => {
       '| Link | --color-link #2f7cf6 | --color-bg #f6f8fa | 4.50:1 | 3.69:1 |',
     );
     expect(markdown).toContain('### Unmet\n\n- Link: 3.69:1, needs 4.50:1');
+    expect(buildCheckReport(grade(CSS)).themes[0]?.rows[1]?.achievedText).toBe('3.69:1');
     expect(markdown).toContain('## dark: 2 of 2 pairs hold');
   });
 
@@ -172,6 +173,7 @@ describe('gradeCss', () => {
       pairs: [{ label: 'Text', foreground: '--fg', background: '--wash', kind: 'text' }],
     });
     expect(graded.pairs[0]?.achieved).toBeNull();
+    expect(buildCheckReport(graded).themes[0]?.rows[0]?.achievedText).toBe('unreadable');
     expect(buildCheckReport(graded).themes[0]?.failureLines).toEqual([
       'Text: --wash is translucent (40%) in light, so what it paints depends on what shows through it, which this pair does not name. Give it opaque, or pair the colour it sits on.',
     ]);
@@ -188,6 +190,148 @@ describe('gradeCss', () => {
       },
     );
     expect(holds(graded.pairs[0] ?? expect.fail())).toBe(true);
+  });
+});
+
+describe('coverage', () => {
+  /** shadcn's shape: one pair graded, the rest of the colours left out. */
+  const THEMED = `:root {
+  --radius: 0.625rem;
+  --font-sans: var(--font-geist-sans);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --border: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --highlight: color-mix(in oklch, oklch(0.8 0.18 84) 70%, black);
+  --spacing: calc(var(--radius) * 2);
+}
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+}
+`;
+  const SHADCN_PAIRS = {
+    themes: [
+      { name: 'light', selector: ':root' },
+      { name: 'dark', selector: '.dark' },
+    ],
+    pairs: [
+      { label: 'Body', foreground: '--foreground', background: '--background', kind: 'text' },
+    ],
+  };
+
+  it('names every colour no pair grades, colour-mix included, and nothing else', () => {
+    const graded = grade(THEMED, SHADCN_PAIRS);
+    expect(graded.uncovered).toEqual([
+      '--border',
+      '--ring',
+      '--chart-1',
+      '--chart-2',
+      '--chart-3',
+      '--highlight',
+    ]);
+    const report = buildCheckReport(graded);
+    expect(report.ok).toBe(true);
+    expect(report.notes).toContain(
+      'No pair grades --border, --ring, --chart-1..3, --highlight. Pair each where it is painted, or list it under ignore with the reason.',
+    );
+  });
+
+  it('says nothing of a property listed under ignore', () => {
+    const graded = grade(THEMED, {
+      ...SHADCN_PAIRS,
+      ignore: [
+        { property: '--border', reason: 'Card edges; decorative.' },
+        { property: '--highlight', reason: 'Unused.' },
+      ],
+    });
+    expect(graded.uncovered).toEqual(['--ring', '--chart-1', '--chart-2', '--chart-3']);
+  });
+
+  it('leaves out a palette step that a graded alias reads through var()', () => {
+    // --gray-50 reaches the page as --color-bg, which is graded; --color-border is not.
+    expect(grade(CSS).uncovered).toEqual(['--color-border']);
+  });
+
+  const ALIASED = `:root {
+  --brand: oklch(0.7 0.15 90);
+  --blue-600: oklch(0.55 0.2 260);
+  --blue-700: oklch(0.48 0.2 260);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --primary: var(--accent);
+  --accent: var(--blue-600);
+  --border: var(--brand);
+  --ring: var(--brand);
+  --shadow-sm: 0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 1px 2px -1px hsl(0 0% 0% / 0.1);
+}
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --accent: var(--blue-700);
+}
+`;
+  const ALIASED_PAIRS = {
+    ...SHADCN_PAIRS,
+    pairs: [
+      ...SHADCN_PAIRS.pairs,
+      { label: 'Button', foreground: '--primary', background: '--background', kind: 'non-text' },
+    ],
+  };
+
+  it('follows aliases from graded properties through every hop, in every theme', () => {
+    // --primary reads --accent, which reads --blue-600 in light and --blue-700 in dark.
+    const graded = grade(ALIASED, {
+      ...ALIASED_PAIRS,
+      ignore: [{ property: '--ring', reason: 'Focus ring; graded elsewhere.' }],
+    });
+    expect(graded.uncovered).not.toContain('--accent');
+    expect(graded.uncovered).not.toContain('--blue-600');
+    expect(graded.uncovered).not.toContain('--blue-700');
+  });
+
+  it('still names a colour that only an ignored or an ungraded property reads', () => {
+    const ignored = grade(ALIASED, {
+      ...ALIASED_PAIRS,
+      ignore: [
+        { property: '--border', reason: 'Card edges; decorative.' },
+        { property: '--ring', reason: 'Focus ring; graded elsewhere.' },
+      ],
+    });
+    expect(ignored.uncovered).toEqual(['--brand']);
+    // --ring is itself uncovered, so it hides nothing either.
+    const ungraded = grade(ALIASED, {
+      ...ALIASED_PAIRS,
+      ignore: [{ property: '--border', reason: 'Card edges; decorative.' }],
+    });
+    expect(ungraded.uncovered).toEqual(['--brand', '--ring']);
+  });
+
+  it('does not count a shadow that holds a colour as a colour', () => {
+    expect(grade(ALIASED, ALIASED_PAIRS).uncovered).not.toContain('--shadow-sm');
+  });
+
+  it('keeps the exit code: uncovered colours are a note, not a failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'oklch-solver-coverage-'));
+    try {
+      await writeFile(join(dir, 'globals.css'), THEMED);
+      await writeFile(join(dir, 'pairs.json'), JSON.stringify(SHADCN_PAIRS));
+      const outcome = await checkCommand({
+        css: join(dir, 'globals.css'),
+        pairs: join(dir, 'pairs.json'),
+        json: true,
+      });
+      if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+      expect(JSON.parse(outcome.output)).toMatchObject({
+        ok: true,
+        uncovered: ['--border', '--ring', '--chart-1', '--chart-2', '--chart-3', '--highlight'],
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 

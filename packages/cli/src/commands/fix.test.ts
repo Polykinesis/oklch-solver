@@ -2,6 +2,8 @@ import { link, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { ratio } from '../report.ts';
 import { checkCommand } from './check.ts';
 import { defaultOut, fixCommand } from './fix.ts';
 
@@ -359,12 +361,17 @@ describe('check --fix', () => {
     const paths = await files(CSS);
     const outcome = await fixCommand({ ...paths, out: undefined, json: true });
     if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
-    expect(JSON.parse(outcome.output)).toMatchObject({
+    const json: unknown = JSON.parse(outcome.output);
+    expect(json).toMatchObject({
       ok: true,
       file: join(dir, 'styles.fixed.css'),
       changes: [{ property: '--blue-600', line: 2, before: '#2f7cf6' }],
       conflicts: [],
     });
+    const changes = z
+      .object({ changes: z.array(z.object({ tightest: z.number(), tightestText: z.string() })) })
+      .parse(json).changes;
+    expect(changes.map((c) => c.tightestText)).toEqual(changes.map((c) => ratio(c.tightest)));
   });
 });
 

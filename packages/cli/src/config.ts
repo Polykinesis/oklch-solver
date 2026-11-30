@@ -15,7 +15,7 @@ import { productTokenNames, semanticTokenNames } from '@polykinesis/oklch-solver
 import { z } from 'zod';
 
 /** Lowercase, digits, single hyphens between runs. Keys become CSS custom property names. */
-const KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export const KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 const hue = z.number().min(0).max(360).describe('Hue in degrees, 0 to 360.');
 const chroma = z

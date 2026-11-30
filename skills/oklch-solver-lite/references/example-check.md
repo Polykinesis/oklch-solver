@@ -66,6 +66,9 @@ is left out: it draws card edges and dividers, which WCAG sets no ratio. Written
     { "label": "Muted text on muted", "foreground": "--muted-foreground", "background": "--muted", "kind": "text" },
     { "label": "Form error", "foreground": "--destructive", "background": "--background", "kind": "text" },
     { "label": "Input border", "foreground": "--input", "background": "--background", "kind": "non-text" }
+  ],
+  "ignore": [
+    { "property": "--border", "reason": "Card edges and dividers, which WCAG sets no ratio." }
   ]
 }
 ```

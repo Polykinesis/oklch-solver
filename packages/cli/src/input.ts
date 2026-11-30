@@ -12,7 +12,7 @@
  * and a background does not.
  */
 import type { Oklch } from '@polykinesis/oklch-solver';
-import { clamp01, isInGamut } from '@polykinesis/oklch-solver';
+import { clamp01, fitColor, isInGamut } from '@polykinesis/oklch-solver';
 import { converter, parse } from 'culori';
 import type { ConfigError, ParseResult } from './config.ts';
 
@@ -144,6 +144,54 @@ export function readCssColor(input: string): CssColorRead {
   return parsed.alpha !== undefined && parsed.alpha < 1
     ? { kind: 'translucent', color, alpha: Math.max(0, parsed.alpha), outOfGamut }
     : { kind: 'color', color, outOfGamut };
+}
+
+/**
+ * A parsed colour as the library would emit it: on the lattice, chroma fitted to sRGB.
+ * `fit` reports this as `before`, and `init --brand` writes it into the config, so a brand
+ * read either way is the same colour to the last digit.
+ */
+export function asEmitted(color: Oklch): Oklch {
+  return fitColor(color.l, color.c, color.h);
+}
+
+/** Keywords a colour parser accepts that paint nothing of their own. */
+const NO_COLOUR_OF_ITS_OWN =
+  /^(?:transparent|currentcolor|inherit|initial|unset|revert(?:-layer)?)$/;
+const COLOUR_FUNCTION = /^(?:color-mix|light-dark|color|lab|lch|oklab|oklch|hwb|rgba?|hsla?)\(/;
+const BARE_CHANNELS = /^-?[\d.]+(deg)?\s+[\d.]+%?\s+[\d.]+%?$/;
+
+/** Whether the paren opened at `open` closes on the last character of `text`. */
+function closesAtEnd(text: string, open: number): boolean {
+  let depth = 0;
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') {
+      depth -= 1;
+      if (depth === 0) return i === text.length - 1;
+    }
+  }
+  return false;
+}
+
+/** A colour function that is the whole value, not one part of a shadow, gradient or list. */
+function isColourFunction(text: string): boolean {
+  const match = COLOUR_FUNCTION.exec(text);
+  return match !== null && closesAtEnd(text, match[0].length - 1);
+}
+
+/**
+ * Whether a value is a colour, whether or not `readCssColor` can grade it: what `check`
+ * must account for. `color-mix()`, `light-dark()`, named colours and Tailwind 3's bare
+ * channel lists are colours it cannot read; a length, a font or a `calc()` of either is
+ * not a colour at all. Nor is a shadow or a gradient that holds one: the colour function
+ * has to be the whole value.
+ */
+export function isColourText(input: string): boolean {
+  const text = input.trim().toLowerCase();
+  if (NO_COLOUR_OF_ITS_OWN.test(text)) return false;
+  if (readCssColor(text).kind !== 'unreadable') return true;
+  return isColourFunction(text) || BARE_CHANNELS.test(text) || parseOrUndefined(text) !== undefined;
 }
 
 /**

@@ -44,6 +44,10 @@ export function invalid(error: ConfigError): CommandOutcome {
   return { kind: 'invalid', errors: [error] };
 }
 
+/** A path as one shell word, single-quoted unless it is plain, for a command to paste. */
+export const shellWord = (path: string): string =>
+  /^[\w./@:-]+$/.test(path) ? path : `'${path.replaceAll("'", `'\\''`)}'`;
+
 /** Node's errno code, if `error` carries one. */
 export function errorCode(error: unknown): string | undefined {
   if (!(error instanceof Error) || !('code' in error)) return undefined;

@@ -76,6 +76,30 @@
         ],
         "additionalProperties": false
       }
+    },
+    "ignore": {
+      "description": "Colour properties deliberately left ungraded, each with the reason. check names every other colour property no pair grades.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "property": {
+            "type": "string",
+            "pattern": "^--[A-Za-z0-9_-]+$",
+            "description": "A custom property declared in the stylesheet, such as --color-link."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Why it is not graded, such as: card edges and dividers, which WCAG sets no ratio."
+          }
+        },
+        "required": [
+          "property",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [

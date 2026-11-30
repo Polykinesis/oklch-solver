@@ -19,7 +19,7 @@ import { auditContrast } from '@polykinesis/oklch-solver';
 import type { ConfigError, ParseResult } from '../config.ts';
 import type { CssRead, Declared } from '../css-read.ts';
 import { readCss, resolve } from '../css-read.ts';
-import { paintOver, readCssColor } from '../input.ts';
+import { isColourText, paintOver, readCssColor } from '../input.ts';
 import type { Pair, PairsFile, Theme } from '../pairs.ts';
 import { buildCheckReport, checkMarkdown, reportJson } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
@@ -71,6 +71,11 @@ export interface Graded {
   readonly read: CssRead;
   readonly themes: readonly Theme[];
   readonly pairs: readonly GradedPair[];
+  /**
+   * Colour properties a theme declares that no pair names and `ignore` does not list, in
+   * the order the file declares them. A missed pair would otherwise pass in silence.
+   */
+  readonly uncovered: readonly string[];
 }
 
 export const holds = (graded: GradedPair): boolean =>
@@ -99,8 +104,56 @@ export function gradeCss(css: string, file: string, pairs: PairsFile): ParseResu
   );
   return {
     kind: 'valid',
-    value: { file, read: read.value, themes: pairs.themes, pairs: graded },
+    value: {
+      file,
+      read: read.value,
+      themes: pairs.themes,
+      pairs: graded,
+      uncovered: uncovered(read.value, pairs),
+    },
   };
+}
+
+const VAR_NAME = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+
+/** Every custom property whose value is a colour in some theme, in the order first declared. */
+export function declaredColours(read: CssRead): string[] {
+  const found = new Set<string>();
+  read.themes.forEach((block, theme) => {
+    for (const property of block.declarations.keys()) {
+      if (found.has(property)) continue;
+      const resolved = resolve(read, theme, property);
+      if (resolved.kind === 'value' && isColourText(resolved.text)) found.add(property);
+    }
+  });
+  return [...found];
+}
+
+/**
+ * Colour properties no pair grades and `ignore` does not list. A property a graded one
+ * reads through `var()`, directly or through further aliases, in any theme, such as a
+ * palette step behind `--primary`, reaches the page through it and is checked there. A
+ * reference from an ignored or ungraded property hides nothing: nothing checks that one.
+ */
+function uncovered(read: CssRead, pairs: PairsFile): string[] {
+  const reached = new Set(pairs.pairs.flatMap((pair) => [pair.foreground, pair.background]));
+  const queue = [...reached];
+  for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+    for (const block of read.themes) {
+      const value = block.declarations.get(next)?.value;
+      if (value === undefined) continue;
+      for (const match of value.matchAll(VAR_NAME)) {
+        const name = match[1];
+        if (name === undefined || reached.has(name)) continue;
+        reached.add(name);
+        queue.push(name);
+      }
+    }
+  }
+  const ignored = new Set(pairs.ignore.map((entry) => entry.property));
+  return declaredColours(read).filter(
+    (property) => !reached.has(property) && !ignored.has(property),
+  );
 }
 
 /** What `foreground` paints on `background`, as the audit grades it, or null. */

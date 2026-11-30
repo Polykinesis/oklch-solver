@@ -19,6 +19,7 @@ import { checkCommand } from './commands/check.ts';
 import { fixCommand } from './commands/fix.ts';
 import { DEFAULT_RATIO, fitCommand } from './commands/fit.ts';
 import { DEFAULT_CONFIG_PATH, init } from './commands/init.ts';
+import { pairsCommand } from './commands/pairs.ts';
 import type { CommandOutcome } from './commands/shared.ts';
 import { errorCode, packageVersion } from './commands/shared.ts';
 import type { Format } from './commands/solve.ts';
@@ -35,8 +36,13 @@ export interface CliResult {
 export const HELP = `oklch-solver: accessible OKLCH palettes, solved and audited against WCAG 2.2.
 
 Usage:
-  oklch-solver init [path]                 Write a starter config (default ${DEFAULT_CONFIG_PATH}).
+  oklch-solver init [path] [options]       Write a starter config (default ${DEFAULT_CONFIG_PATH}).
                                            Never overwrites.
+      --brand <key>=<colour>               Repeatable. One product per brand colour, read
+                                           as fit reads it: --brand 'app=#2563eb'.
+      --detect                             Read package.json, components.json and the
+                                           stylesheet for shadcn/ui, Tailwind 4 and dark
+                                           mode by class, and set the config to match.
   oklch-solver solve <config> [options]    Solve token sets, audit them, report.
       --mode light|dark|both               Themes to solve (default light). dark and both
                                            need --key.
@@ -46,6 +52,14 @@ Usage:
       --out <dir>                          Write files here. Only written if every
                                            constraint holds. Without it, report only.
   oklch-solver audit <tokens.css> <config> Re-check a tokens.css already on disk.
+      --stylesheet <file.css>              Also check the project's stylesheet imports
+                                           tokens.css (and tokens.tailwind.css) in order
+                                           and redeclares none of their properties.
+  oklch-solver pairs <file.css> [options] Draft the pairs.json check grades, from the
+                                           stylesheet's names: its themes, shadcn/ui's
+                                           pairs, each --x-foreground on --x. Lists the
+                                           colours it could not classify. Never overwrites.
+      --out <path>                         Write it here (default: pairs.json beside it).
   oklch-solver check <file.css> <pairs.json> [options]
                                            Grade any stylesheet's colours against the
                                            pairs a pairs.json declares: hex, oklch(),
@@ -77,7 +91,7 @@ Exit codes: 0 all constraints hold, 1 a constraint is unmet, 2 invalid input, 3 
 4 a paid feature without a valid key.
 `;
 
-const COMMANDS = ['init', 'solve', 'audit', 'check', 'fit'] as const;
+const COMMANDS = ['init', 'solve', 'audit', 'pairs', 'check', 'fit'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const OPTIONS = {
@@ -91,13 +105,17 @@ const OPTIONS = {
   ratio: { type: 'string' },
   key: { type: 'string' },
   fix: { type: 'boolean' },
+  brand: { type: 'string', multiple: true },
+  detect: { type: 'boolean' },
+  stylesheet: { type: 'string' },
 } as const;
 
 /** Which options each command accepts. The rest are rejected by name, not ignored. */
 const ALLOWED: Readonly<Record<Command, readonly string[]>> = {
-  init: ['json', 'key'],
+  init: ['json', 'key', 'brand', 'detect'],
   solve: ['json', 'key', 'mode', 'format', 'out'],
-  audit: ['json', 'key'],
+  audit: ['json', 'key', 'stylesheet'],
+  pairs: ['json', 'key', 'out'],
   check: ['json', 'key', 'fix', 'out'],
   fit: ['json', 'key', 'against', 'ratio', 'mode'],
 };
@@ -221,7 +239,14 @@ async function runCommand(
     case 'init': {
       const extra = tooMany(args, 1, '[path]');
       if (extra !== undefined) return extra;
-      return init({ path: args[0] ?? DEFAULT_CONFIG_PATH, json });
+      // init never refuses a key: a bad or outdated one only gets the free next command.
+      return init({
+        path: args[0] ?? DEFAULT_CONFIG_PATH,
+        json,
+        brands: values.brand ?? [],
+        detect: values.detect === true,
+        unlocked: values.key !== undefined && checkKey(values.key, context).kind === 'valid',
+      });
     }
     case 'solve': {
       const [config] = args;
@@ -252,7 +277,14 @@ async function runCommand(
         return missing('<config>', 'a path to the config it was solved from');
       const extra = tooMany(args, 2, '<tokens.css> <config>');
       if (extra !== undefined) return extra;
-      return auditCommand({ tokens, config, json });
+      return auditCommand({ tokens, config, stylesheet: values.stylesheet, json });
+    }
+    case 'pairs': {
+      const [css] = args;
+      if (css === undefined) return missing('<file.css>', 'a path to a stylesheet');
+      const extra = tooMany(args, 1, '<file.css>');
+      if (extra !== undefined) return extra;
+      return pairsCommand({ css, out: values.out, json });
     }
     case 'check': {
       const [css, pairs] = args;

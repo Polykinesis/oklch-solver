@@ -16,7 +16,6 @@
  */
 import type { Mode, Oklch } from '@polykinesis/oklch-solver';
 import {
-  fitColor,
   formatOklch,
   isInGamut,
   fitChroma,
@@ -25,7 +24,7 @@ import {
   solve,
 } from '@polykinesis/oklch-solver';
 import type { ConfigError } from '../config.ts';
-import { parseColor } from '../input.ts';
+import { asEmitted, parseColor } from '../input.ts';
 import { ratio as showRatio } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
 import { HEADROOM, MAX_RATIO, gradeEmitted as graded } from './shared.ts';
@@ -96,7 +95,7 @@ export function fitCommand(options: FitOptions): CommandOutcome {
   const fg = input.value;
   const target = Math.min(required.value + HEADROOM, MAX_RATIO);
   // The input as the library would emit it: on the lattice, chroma fitted to sRGB.
-  const before = fitColor(fg.l, fg.c, fg.h);
+  const before = asEmitted(fg);
   const beforeRatio = graded(before, bg);
   const mode =
     options.mode ?? (relativeLuminance(before) <= relativeLuminance(bg) ? 'light' : 'dark');
@@ -254,6 +253,7 @@ function readingJson(r: Reading, passes: boolean): string {
         c: r.before.c,
         h: r.before.h,
         ratio: r.beforeRatio,
+        ratioText: showRatio(r.beforeRatio),
       },
       keyRequired: 'after, movedBy and result need a key from the paid oklch-solver skill',
     },
@@ -341,12 +341,22 @@ function asJson(f: Facts): string {
       required: f.required,
       target: f.target,
       mode: f.mode,
-      before: { ...color(f.before), ratio: f.beforeRatio },
-      after: { ...color(f.after), ratio: f.achieved },
+      before: { ...color(f.before), ratio: f.beforeRatio, ratioText: showRatio(f.beforeRatio) },
+      after: { ...color(f.after), ratio: f.achieved, ratioText: showRatio(f.achieved) },
       movedBy: f.movedBy,
-      result: f.result,
+      result: resultJson(f.result),
     },
     null,
     2,
   )}\n`;
+}
+
+/** The result, with the alternative's ratio also as floored text, as the text output shows it. */
+function resultJson(result: FitResult): FitResult | Record<string, unknown> {
+  if (result.kind !== 'clamped' || result.alternative === undefined) return result;
+  const { alternative } = result;
+  return {
+    ...result,
+    alternative: { ...alternative, achievedText: showRatio(alternative.achieved) },
+  };
 }

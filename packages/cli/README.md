@@ -30,9 +30,14 @@ Quote hex colours: `'#2563eb'`. Unquoted, the shell reads `#` as the start of a 
 ## Commands
 
 ```text
-oklch-solver init [path]                   Write a starter config. Never overwrites.
+oklch-solver init [path] [--brand key=colour ...] [--detect]
+                                           Write a starter config. Never overwrites.
 oklch-solver solve <config> [options]      Solve, audit, report, write files.
-oklch-solver audit <tokens.css> <config>   Re-check a tokens.css already on disk.
+oklch-solver audit <tokens.css> <config> [--stylesheet <file.css>]
+                                           Re-check a tokens.css already on disk.
+oklch-solver pairs <file.css> [--out <path>]
+                                           Draft the pairs file check grades. Never
+                                           overwrites.
 oklch-solver check <file.css> <pairs.json> [--fix [--out <path>]]
                                            Grade any stylesheet's declared pairs; --fix
                                            writes a repaired copy.
@@ -62,6 +67,27 @@ oklch-solver fit <colour> --against <colour> [--ratio n] [--mode light|dark]
 Writes the default config (three placeholder products, four semantic roles) with a `$schema`
 pointer, to `oklch-solver.json` or the path given. Exit 2 if the file exists; it never
 overwrites. The config is the one file in this flow a person edits by hand.
+
+- `--brand key=colour`, repeatable: one product per brand colour instead of the
+  placeholders, its hue, chroma and lightness read exactly as `fit` reads `before`, named
+  after the key in title case. The first brand's hue tints the greys; a grey brand has no
+  hue, so the greys keep the default. A bad key, a duplicate or an unreadable colour is exit
+  2, naming `--brand[i]`.
+- `--detect`: reads `package.json`, `components.json` and the stylesheet `components.json`
+  names (or, if it names none or one that does not exist, the first of `app/globals.css`,
+  `src/index.css`, `src/app/globals.css`), and nothing else. It reads them from the nearest
+  directory holding `package.json`, from the config's directory up to the one you run it in
+  and never above, so `init apps/web/oklch-solver.json --detect` reads `apps/web`. shadcn/ui
+  on Tailwind 4 sets `tailwind` to shadcn's names; on Tailwind 3, or with no Tailwind version
+  found, `tailwind` stays unset and the command it prints writes CSS only. Dark mode by class
+  sets `darkSelector` to `.dark`. A file it cannot read is a note, not an error.
+
+It prints what it read and the one command to run next: the paid `solve` when a valid `--key`
+is given, with the key shown as `<key>`, never printed.
+
+```sh
+oklch-solver init --brand 'app=#2563eb' --detect
+```
 
 ### `solve <config> [--mode] [--format] [--out <dir>] [--json]`
 
@@ -146,6 +172,25 @@ stylesheet the solver did not write, use `check`.
 oklch-solver audit tokens/tokens.css oklch-solver.json
 ```
 
+`--stylesheet <file.css>` also checks the project's own stylesheet is wired to the solved
+files: it imports `tokens.css` after Tailwind, and `tokens.tailwind.css` after that when the
+config uses shadcn's names or the stylesheet imports it, and it declares none of their custom
+properties. A colour left in, such as shadcn's own `--primary`, overrides the graded one, so
+each is an Unmet line with its line number and block, and exit 1. Without
+`tokens.tailwind.css`, a `--color-*` binding the stylesheet writes by hand is its own, not a
+leftover, and passes.
+
+### `pairs <file.css> [--out <path>]`
+
+Drafts the pairs file `check` reads, from the stylesheet's own names, and writes it beside the
+stylesheet as `pairs.json` or to `--out`. It never overwrites one (exit 2). It finds the
+themes (`:root`, `.dark`, `[data-theme="dark"]`, `:root` under
+`prefers-color-scheme: dark`, or `@theme` alone), drafts shadcn/ui's pairs where the
+stylesheet declares both colours (input border and focus ring as `non-text`) and every
+`--x-foreground` on its `--x`, and puts `--border` and `--sidebar-border` under `ignore`. It
+prints why each pair is there, every colour property it could not classify, and the `check`
+command to run. A stylesheet with none of those names is exit 2: write the pairs by hand.
+
 ### `check <file.css> <pairs.json> [--fix] [--out <path>]`
 
 Grades the pairs you declare in any stylesheet, with the audit's contrast maths: a shadcn or
@@ -172,8 +217,16 @@ sits on which:
 | `themes[].media` | Optional `@media` condition around that rule, such as `(prefers-color-scheme: dark)`. |
 | `pairs[].foreground`, `.background` | Custom property names, with `--`. |
 | `pairs[].kind` | `text` (4.5:1), `large-text` (3:1) or `non-text` (3:1). |
+| `ignore[].property`, `.reason` | Optional. A colour property deliberately not graded, and why. A property is paired or ignored, never both. |
 
-Every pair is graded in every theme. What it reads:
+`pairs` drafts this file. Every pair is graded in every theme. Any colour property the
+stylesheet declares that no pair grades and `ignore` does not list is named in the Notes and
+in `uncovered[]`, so a pair left out is seen rather than passing in silence. A palette step a
+graded property reads through `var()`, directly or through further aliases, is not named,
+since it reaches the page through that one; a step only an ignored or ungraded property reads
+is. A shadow or a gradient that holds a colour is not a colour property. A numbered family
+is written once (`--chart-1..5`) only when it runs without a gap or a leading zero. Uncovered
+colours do not change the exit code. What it reads:
 
 - Hex, `oklch()`, `rgb()` and `hsl()`, through `var()` chains and fallbacks. `rgb()` and
   `hsl()` channels outside their range are clamped, as the browser clamps them.
@@ -288,9 +341,9 @@ is what happens to a saturated colour pushed towards white or black.
 
 | Code | Meaning | Where it comes from |
 | --- | --- | --- |
-| `0` | Every constraint checked holds. | `solve`, `audit`, `check`, `check --fix` (copy written, or nothing to repair), `fit` (`unchanged`, `moved`, `held`), `init`. |
-| `1` | The input was valid and at least one constraint does not hold. | A `solve` with an Unmet or Clamped token (nothing written), an `audit` or `check` with failures, a `check --fix` with a conflict (nothing written), a `clamped` fit. |
-| `2` | The input could not be used. | Bad config or pairs file, unknown option, missing argument, unreadable file, `--out` on an existing file, `init` on an existing path, custom properties outside the two blocks `audit` reads, a `check` theme that matches no block. Each error prints `path`, what was got, what was expected, and often a hint. |
+| `0` | Every constraint checked holds. | `solve`, `audit`, `check`, `check --fix` (copy written, or nothing to repair), `fit` (`unchanged`, `moved`, `held`), `init`, `pairs` (draft written). |
+| `1` | The input was valid and at least one constraint does not hold. | A `solve` with an Unmet or Clamped token (nothing written), an `audit` or `check` with failures, an `audit --stylesheet` with a wiring problem, a `check --fix` with a conflict (nothing written), a `clamped` fit. |
+| `2` | The input could not be used. | Bad config or pairs file, unknown option, missing argument, unreadable file, `--out` on an existing file, `init` or `pairs` on an existing path, a bad `--brand`, a stylesheet `pairs` can draft nothing from, custom properties outside the two blocks `audit` reads, a `check` theme that matches no block. Each error prints `path`, what was got, what was expected, and often a hint. |
 | `3` | A bug in this tool. | Any uncaught error. Exists so a crash is never mistaken for exit 1. Please report it. |
 | `4` | A paid feature was asked for without a valid key. | `solve --mode dark` or `both`, `--format tailwind` or `dtcg`, `check --fix`, or `fit --key` with a key that is malformed, not signed by Polykinesis, for another product, of a newer version, or outdated: its date is before this CLI's release date. A key covers every CLI released on or before its date. |
 
@@ -329,16 +382,23 @@ and `### Unmet` lists if anything did not pass.
   at a designed value), or `clamped at L x`. `audit` omits the column.
 - Each **Unmet** line is one failing pair: `text-muted on surface-0: 2.50:1, needs 4.50:1`.
   A **Clamped** line names the token, the target it could not reach, the bound, and what to
-  change: lower that entry's chroma or move its hue.
+  change. A dark token stopped at L 0.99 has run out of room on the page, so the line says to
+  lower `neutral.depth`; otherwise, lower that entry's chroma or move its hue. When every
+  pair that token is on still holds, it says nothing has to change, whatever other tokens do.
 
 With `--json`, `solve` and `audit` print `{ ok, modes: [{ mode, tokens, checked, unmet, rows,
-failures, failureLines }] }`; `solve` adds `files`, the paths written. Each row is
-`{ token, against, required, achieved, solve }` with `achieved` unrounded. `fit` prints
+failures, failureLines, clampedLines }] }`; `solve` adds `files`, the paths written, and
+`audit --stylesheet` adds `stylesheet` (`{ file, ok, failureLines }`). Each row is
+`{ token, against, required, achieved, achievedText, solve }`, with `achieved` unrounded and
+`achievedText` the Achieved cell, floored. `fit` prints
 `{ ok, given, against, required, target, mode, before, after, movedBy, result }`, where
-`before` and `after` are `{ css, l, c, h, ratio }`; without a key,
+`before` and `after` are `{ css, l, c, h, ratio, ratioText }` and a clamped result's
+`alternative` carries `achievedText`; without a key,
 `{ ok, given, against, required, before, keyRequired }`. `check` prints `{ ok, themes: [{ theme,
-checked, holding, rows, failureLines }], notes }`; `--fix` adds `changes` (`{ property, line,
-before, after, tightest }`), `conflicts` and `file`. On a conflict `themes` grades the
+checked, holding, rows, failureLines }], notes, uncovered }`, each row with `achievedText`;
+`--fix` adds `changes` (`{ property, line, before, after, tightest, tightestText }`),
+`conflicts` and `file`. Each `…Text` field is the ratio as the text output prints it,
+floored to two places: quote it rather than rounding the number. On a conflict `themes` grades the
 stylesheet as it stands, `changes` is empty and `file` is null. Invalid input and a refused key print
 `{ ok: false, errors: [{ path, got, expected, hint? }] }`.
 
@@ -386,8 +446,9 @@ product's own, if given. Validated before anything runs: unknown keys are errors
 | `tailwind` | `{ names, primary?, destructive? }` | Utility names for `--format tailwind`: `short` (default) or `shadcn`. See [Tailwind names](#tailwind-names). |
 
 Chroma is real OKLCH chroma (about 0 to 0.37 in sRGB), not thousandths or percent; the common
-unit mistakes each get a hint. To read a brand colour, run
-`fit '#2563eb' --against '#ffffff' --json` and take `before.h`, `before.c` and `before.l`.
+unit mistakes each get a hint. `init --brand 'app=#2563eb'` writes a brand colour's product
+for you; to read one into an existing config, run `fit '#2563eb' --against '#ffffff' --json`
+and take `before.h`, `before.c` and `before.l`.
 
 The JSON Schemas (draft-07) ship in the package as `schema/config.schema.json` and
 `schema/pairs.schema.json`, and are served from jsDelivr at URLs pinned to the CLI version

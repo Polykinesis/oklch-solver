@@ -74,6 +74,8 @@ interface Change {
   readonly after: string;
   /** The lowest ratio the new value reaches against the backgrounds it is paired with. */
   readonly tightest: number;
+  /** `tightest` floored, as the table shows it. Quote this rather than rounding `tightest`. */
+  readonly tightestText: string;
 }
 
 /** `styles.css` becomes `styles.fixed.css`, beside it. */
@@ -161,6 +163,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
         before: foreground.text,
         after: raised.text,
         tightest: raised.tightest,
+        tightestText: ratio(raised.tightest),
       });
       continue;
     }
@@ -172,12 +175,14 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
       continue;
     }
     planned.push([node, formatOklch(repaired)]);
+    const tightest = Math.min(...entries.map((entry) => backgroundRatio(repaired, entry)));
     changes.push({
       property: node.prop,
       line,
       before: foreground.text,
       after: formatOklch(repaired),
-      tightest: Math.min(...entries.map((entry) => backgroundRatio(repaired, entry))),
+      tightest,
+      tightestText: ratio(tightest),
     });
   }
 
@@ -227,7 +232,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
   }
   const rows = changes.map(
     (change) =>
-      `| ${change.property} | ${String(change.line)} | ${change.before} | ${change.after} | ${ratio(change.tightest)} |`,
+      `| ${change.property} | ${String(change.line)} | ${change.before} | ${change.after} | ${change.tightestText} |`,
   );
   return {
     kind: 'pass',

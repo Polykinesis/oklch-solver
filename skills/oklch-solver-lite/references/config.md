@@ -39,7 +39,8 @@ naming the token.
 - **Chroma is real OKLCH chroma**, about 0 to 0.37 in sRGB. Not thousandths, not percent.
   A chroma above 1 is rejected with a hint to divide by 1000.
 - **Hue is a number in degrees**, not a colour. A hex string in `hue` is rejected with a
-  hint to read the hue with `fit` (SKILL.md, Workflow 1, step 3).
+  hint to read the hue with `fit`. `init --brand 'app=#2563eb'` reads it for you
+  (SKILL.md, Workflow 1, step 2).
 - **Depth and lightness are 0 to 1**, not percent. Above 1 is rejected with a hint to divide
   by 100.
 
@@ -54,6 +55,10 @@ error: oklch-solver.json: products[0].key: got "App", expected a slug: lowercase
 ## Default
 
 What `init` writes, apart from `$schema`. The three products are placeholders to replace.
+With `--brand key=colour` (repeatable), `init` writes one product per brand instead, each
+colour read as `fit` reads it, and sets `neutral.hue` to the first brand's hue (a grey brand
+has none, so the default stays). With `--detect`, it also sets `darkSelector` for class-based
+dark mode, and `tailwind` for shadcn/ui on Tailwind 4 only; neither changes a light solve.
 
 ```json
 {

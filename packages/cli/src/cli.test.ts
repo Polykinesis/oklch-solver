@@ -10,12 +10,13 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { defaultConfig } from '@polykinesis/oklch-solver';
 import { wcagContrast } from 'culori';
 import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { ratio } from './report.ts';
 import { run } from './cli.ts';
 import type { KeyContext } from './key.ts';
 import { KEY_PRODUCT, signKey } from './key.ts';
@@ -131,6 +132,197 @@ describe('init', () => {
     const again = await run(['init', path]);
     expectResult(again, 2, 'stderr', 'never overwrites');
     expect(await readFile(path, 'utf8')).toBe('hand edited');
+  });
+
+  const Product = z.object({
+    key: z.string(),
+    name: z.string(),
+    hue: z.number(),
+    chroma: z.number(),
+    lightness: z.number().optional(),
+  });
+  const Written = z.object({
+    neutral: z.object({ hue: z.number() }),
+    products: z.array(Product),
+    darkSelector: z.string().optional(),
+    tailwind: z.object({ names: z.string(), primary: z.string().optional() }).optional(),
+  });
+  const writtenConfig = async (path: string) =>
+    Written.parse(JSON.parse(await readFile(path, 'utf8')));
+
+  it('reads each --brand exactly as fit reads it, and tints the greys with the first', async () => {
+    const path = at('c.json');
+    const result = await run([
+      'init',
+      path,
+      '--brand',
+      'app=#2563eb',
+      '--brand',
+      'docs-site=#16a34a',
+    ]);
+    expect(result.code).toBe(0);
+    const config = await writtenConfig(path);
+    const before = z
+      .object({ before: z.object({ l: z.number(), c: z.number(), h: z.number() }) })
+      .parse(
+        JSON.parse((await run(['fit', '#2563eb', '--against', '#ffffff', '--json'])).stdout),
+      ).before;
+    expect(config.products[0]).toEqual({
+      key: 'app',
+      name: 'App',
+      hue: before.h,
+      chroma: before.c,
+      lightness: before.l,
+    });
+    expect(config.products[1]?.name).toBe('Docs Site');
+    expect(config.neutral.hue).toBe(before.h);
+    expect(result.stdout).toContain('Review it, then run:\n\n  oklch-solver solve');
+  });
+
+  it('refuses a bad --brand by its index, writing nothing', async () => {
+    const path = at('c.json');
+    for (const [brand, text] of [
+      ['App=#2563eb', 'lowercase letters'],
+      ['app=#25', '--brand[0]'],
+      ['app', 'key=colour'],
+    ] as const) {
+      expectResult(await run(['init', path, '--brand', brand]), 2, 'stderr', text);
+    }
+    expectResult(
+      await run(['init', path, '--brand', 'app=#2563eb', '--brand', 'app=#000000']),
+      2,
+      'stderr',
+      '--brand[0] already uses app',
+    );
+    await expect(readFile(path, 'utf8')).rejects.toThrow();
+  });
+
+  it('detects shadcn, Tailwind 4 and dark mode by class, and prints the paid command without the key', async () => {
+    await mkdir(at('app'));
+    await writeFile(at('package.json'), JSON.stringify({ devDependencies: { tailwindcss: '^4' } }));
+    await writeFile(
+      at('components.json'),
+      JSON.stringify({ tailwind: { css: 'app/globals.css' } }),
+    );
+    await writeFile(
+      at('app/globals.css'),
+      '@import "tailwindcss";\n@custom-variant dark (&:is(.dark *));\n:root { --background: oklch(1 0 0); }\n',
+    );
+    const path = at('oklch-solver.json');
+    const result = await paid(['init', path, '--brand', 'app=#2563eb', '--detect']);
+    expect(result.code).toBe(0);
+    const config = await writtenConfig(path);
+    expect(config.darkSelector).toBe('.dark');
+    expect(config.tailwind).toEqual({ names: 'shadcn', primary: 'app' });
+    expect(result.stdout).toContain(
+      `oklch-solver solve ${path} --mode both --format css,tailwind --out tokens --key <key>`,
+    );
+    expect(result.stdout).toContain('shadcn/ui (components.json)');
+    expect(result.stdout).not.toContain(KEY);
+  });
+
+  it('says Tailwind 3 cannot take the Tailwind output, and gives the free command without a key', async () => {
+    await mkdir(at('src'));
+    await writeFile(
+      at('package.json'),
+      JSON.stringify({ dependencies: { tailwindcss: '~3.4.1' } }),
+    );
+    await writeFile(at('src/index.css'), '@tailwind base;\n:root { --bg: #fff; }\n');
+    const path = at('oklch-solver.json');
+    const result = await free(['init', path, '--detect']);
+    expect(result.code).toBe(0);
+    const config = await writtenConfig(path);
+    expect(config.darkSelector).toBeUndefined();
+    expect(config.tailwind).toBeUndefined();
+    expect(result.stdout).toContain('Tailwind 3 cannot use tokens.tailwind.css');
+    expect(result.stdout).toContain(`  oklch-solver solve ${path} --out tokens\n`);
+  });
+
+  it('detects nothing in an empty project, and notes a file it cannot parse', async () => {
+    const path = at('oklch-solver.json');
+    expect((await run(['init', path, '--detect'])).stdout).toContain('Detected nothing');
+    await writeFile(at('components.json'), '{ not json');
+    const again = await run(['init', at('second.json'), '--detect']);
+    expect(again.code).toBe(0);
+    expect(again.stdout).toContain('components.json is not a JSON object');
+  });
+
+  it('leaves tailwind unset for shadcn on Tailwind 3, so the stylesheet audit can pass', async () => {
+    await mkdir(at('app'));
+    await writeFile(
+      at('package.json'),
+      JSON.stringify({ devDependencies: { tailwindcss: '^3.4.1' } }),
+    );
+    await writeFile(
+      at('components.json'),
+      JSON.stringify({ tailwind: { css: 'app/globals.css' } }),
+    );
+    await writeFile(at('app/globals.css'), '@tailwind base;\n:root { --background: 0 0% 100%; }\n');
+    const path = at('oklch-solver.json');
+    const result = await free(['init', path, '--detect']);
+    expect(result.code).toBe(0);
+    expect((await writtenConfig(path)).tailwind).toBeUndefined();
+    expect(result.stdout).toContain('shadcn/ui (components.json)');
+    expect(result.stdout).not.toContain("Set tailwind to shadcn's names");
+    expect(result.stdout).toContain('Tailwind 3 cannot use tokens.tailwind.css');
+    expect(result.stdout).not.toContain('paid');
+
+    expect((await free(['solve', path, '--out', at('tokens')])).code).toBe(0);
+    await writeFile(at('app/globals.css'), '@import "../tokens/tokens.css";\n@tailwind base;\n');
+    const audited = await run([
+      'audit',
+      at('tokens/tokens.css'),
+      path,
+      '--stylesheet',
+      at('app/globals.css'),
+    ]);
+    expect(audited.stdout).not.toContain('tokens.tailwind.css');
+    expect(audited.code).toBe(0);
+  });
+
+  it('leaves tailwind unset for shadcn when no Tailwind version is found, and says so', async () => {
+    await writeFile(
+      at('components.json'),
+      JSON.stringify({ tailwind: { css: 'app/globals.css' } }),
+    );
+    const path = at('oklch-solver.json');
+    const result = await free(['init', path, '--detect']);
+    expect(result.code).toBe(0);
+    expect((await writtenConfig(path)).tailwind).toBeUndefined();
+    expect(result.stdout).toContain('No Tailwind version found, so tailwind is left unset');
+  });
+
+  it('gives the directory it detected from in JSON', async () => {
+    const result = await free(['init', at('c.json'), '--detect', '--json']);
+    expect(result.code).toBe(0);
+    const detected = jsonOf(result.stdout)['detected'];
+    expect(detected).toMatchObject({ root: relative(process.cwd(), dir) });
+  });
+
+  it('keeps the default grey hue for a grey brand, which has none', async () => {
+    const path = at('c.json');
+    const result = await run(['init', path, '--brand', 'app=#808080']);
+    expect(result.code).toBe(0);
+    expect((await writtenConfig(path)).neutral.hue).toBe(defaultConfig.neutral.hue);
+    expect(result.stdout).toContain(
+      `App is grey, with no hue to tint the greys: they keep the default, ${String(defaultConfig.neutral.hue)}.`,
+    );
+  });
+
+  it('quotes a config path the shell would split in the command it prints', async () => {
+    const path = at("my team's config.json");
+    const result = await run(['init', path]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(
+      `  oklch-solver solve '${path.replaceAll("'", "'\\''")}' --out tokens\n`,
+    );
+  });
+
+  it('gives an outdated key the free command rather than refusing', async () => {
+    const result = await run(['init', at('c.json'), '--detect', '--key', OUTDATED], CONTEXT);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('--out tokens\n');
+    expect(result.stdout).not.toContain('--key');
   });
 });
 
@@ -250,6 +442,67 @@ describe('solve', () => {
   });
 });
 
+describe('pairs', () => {
+  const SHADCN_CSS = `:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --border: oklch(0.922 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+}
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+}
+`;
+
+  it('drafts pairs.json beside the stylesheet, then check grades it', async () => {
+    await mkdir(at('app'));
+    await writeFile(at('app/globals.css'), SHADCN_CSS);
+    const result = await run(['pairs', at('app/globals.css')]);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('- Muted text on muted: --muted-foreground on --muted, text');
+    expect(result.stdout).toContain('- --border: Card edges and dividers');
+    expect(result.stdout).toContain('Not classified: --chart-1..2.');
+    expect(result.stdout).toContain(
+      `oklch-solver check ${at('app/globals.css')} ${at('app/pairs.json')}`,
+    );
+    const drafted: unknown = JSON.parse(await readFile(at('app/pairs.json'), 'utf8'));
+    expect(drafted).toMatchObject({
+      themes: [
+        { name: 'light', selector: ':root' },
+        { name: 'dark', selector: '.dark' },
+      ],
+      ignore: [{ property: '--border' }],
+    });
+    const checked = await run(['check', at('app/globals.css'), at('app/pairs.json')]);
+    expect(checked.code).toBe(1);
+    expect(checked.stdout).toContain('- Muted text on muted: 4.33:1, needs 4.50:1');
+  });
+
+  it('never overwrites a pairs file, and writes to --out instead when told', async () => {
+    await writeFile(at('globals.css'), SHADCN_CSS);
+    await writeFile(at('pairs.json'), '{}');
+    expectResult(await run(['pairs', at('globals.css')]), 2, 'stderr', 'never overwrites');
+    expect(await readFile(at('pairs.json'), 'utf8')).toBe('{}');
+    const result = await run(['pairs', at('globals.css'), '--out', at('draft.json'), '--json']);
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: true,
+      file: at('draft.json'),
+      unclassified: ['--chart-1', '--chart-2'],
+    });
+  });
+
+  it('refuses a stylesheet it can draft nothing from, writing nothing', async () => {
+    await writeFile(at('plain.css'), ':root { --brand: #2563eb; --ink: #111; }');
+    expectResult(await run(['pairs', at('plain.css')]), 2, 'stderr', 'Write pairs.json by hand');
+    await expect(readFile(at('pairs.json'), 'utf8')).rejects.toThrow();
+  });
+});
+
 describe('check', () => {
   const css = ':root { --bg: #f6f8fa; --link: #2f7cf6; }\n';
   const pairs = {
@@ -292,6 +545,105 @@ describe('check', () => {
 
   it('is in --help', async () => {
     expectResult(await run(['--help']), 0, 'stdout', 'oklch-solver check <file.css> <pairs.json>');
+  });
+});
+
+describe('audit --stylesheet', () => {
+  /** A shadcn project's solve: tokens/ beside app/, as the paid skill writes it. */
+  async function solvedShadcn(): Promise<string> {
+    const config = await writeConfig('oklch-solver.json', {
+      ...defaultConfig,
+      darkSelector: '.dark',
+      tailwind: { names: 'shadcn', primary: 'north' },
+    });
+    const solved = await paid([
+      'solve',
+      config,
+      '--mode',
+      'both',
+      '--format',
+      'css,tailwind',
+      '--out',
+      at('tokens'),
+    ]);
+    expect(solved.code).toBe(0);
+    await mkdir(at('app'));
+    return config;
+  }
+  const audit = (config: string) =>
+    run(['audit', at('tokens/tokens.css'), config, '--stylesheet', at('app/globals.css')]);
+  const IMPORTS = `@import "tailwindcss";
+@import "../tokens/tokens.css";
+@import "../tokens/tokens.tailwind.css";
+`;
+
+  it("fails on shadcn's colours left in, naming each line and block", async () => {
+    const config = await solvedShadcn();
+    await writeFile(
+      at('app/globals.css'),
+      `${IMPORTS}
+@theme inline {
+  --color-primary: var(--primary);
+}
+:root {
+  --radius: 0.625rem;
+  --primary: oklch(0.205 0 0);
+}
+`,
+    );
+    const result = await audit(config);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(
+      `- ${at('app/globals.css')} line 6, @theme inline: declares --color-primary, which tokens.tailwind.css declares.`,
+    );
+    expect(result.stdout).toContain(
+      `line 10, :root: declares --primary, which tokens.tailwind.css`,
+    );
+    expect(result.stdout).not.toContain('--radius');
+  });
+
+  it('passes a stylesheet that imports both in order and keeps only its own properties', async () => {
+    const config = await solvedShadcn();
+    await writeFile(at('app/globals.css'), `${IMPORTS}\n:root { --radius: 0.625rem; }\n`);
+    const result = await audit(config);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('Imports the solved files in order');
+  });
+
+  it("keeps a CSS-only project's own Tailwind bindings, and flags them once it imports the file", async () => {
+    const config = await writeConfig('c.json', defaultConfig);
+    expect((await free(['solve', config, '--out', at('tokens')])).code).toBe(0);
+    await mkdir(at('app'));
+    const own = '@theme inline {\n  --color-surface-0: var(--surface-0);\n}\n';
+    await writeFile(
+      at('app/globals.css'),
+      `@import "tailwindcss";\n@import "../tokens/tokens.css";\n${own}`,
+    );
+    const cssOnly = await audit(config);
+    expect(cssOnly.stdout).not.toContain('--color-surface-0');
+    expect(cssOnly.code).toBe(0);
+    // The same binding beside tokens.tailwind.css is a leftover: that file declares it.
+    await writeFile(at('app/globals.css'), `${IMPORTS}${own}`);
+    expectResult(
+      await audit(config),
+      1,
+      'stdout',
+      'declares --color-surface-0, which tokens.tailwind.css declares',
+    );
+  });
+
+  it('fails a missing import and imports out of order', async () => {
+    const config = await solvedShadcn();
+    await writeFile(
+      at('app/globals.css'),
+      '@import "tailwindcss";\n@import "../tokens/tokens.css";\n',
+    );
+    expectResult(await audit(config), 1, 'stdout', 'does not import tokens.tailwind.css');
+    await writeFile(
+      at('app/globals.css'),
+      '@import "tailwindcss";\n@import "../tokens/tokens.tailwind.css";\n@import "../tokens/tokens.css";\n',
+    );
+    expectResult(await audit(config), 1, 'stdout', 'imports tokens.tailwind.css before');
   });
 });
 
@@ -569,10 +921,16 @@ describe('fit', () => {
   const FitJson = z.object({
     ok: z.boolean(),
     required: z.number(),
-    before: z.object({ css: z.string(), ratio: z.number() }),
-    after: z.object({ css: z.string(), ratio: z.number() }),
+    before: z.object({ css: z.string(), ratio: z.number(), ratioText: z.string() }),
+    after: z.object({ css: z.string(), ratio: z.number(), ratioText: z.string() }),
     movedBy: z.number(),
-    result: z.object({ kind: z.string(), lightnessBound: z.number().optional() }),
+    result: z.object({
+      kind: z.string(),
+      lightnessBound: z.number().optional(),
+      alternative: z
+        .object({ css: z.string(), achieved: z.number(), achievedText: z.string() })
+        .optional(),
+    }),
   });
 
   async function fit(...args: string[]): Promise<{ code: number; body: z.infer<typeof FitJson> }> {
@@ -584,6 +942,28 @@ describe('fit', () => {
     const { code, body } = await fit('#2563eb', '--against', '#ffffff');
     expect(code).toBe(0);
     expect(body.result.kind).toBe('unchanged');
+  });
+
+  // An agent quotes these strings rather than rounding the raw ratio: 4.4989 must reach the
+  // user as 4.49:1, the way the report prints it, never as a passing 4.50:1.
+  it('gives each ratio as floored text beside the number', async () => {
+    const { body } = await fit('#2563eb', '--against', '#ffffff', '--ratio', '7');
+    expect(body.before.ratioText).toBe(ratio(body.before.ratio));
+    expect(body.after.ratioText).toBe(ratio(body.after.ratio));
+    const reading = await free(['fit', '#0b75e3', '--against', '#ffffff', '--json']);
+    const before = z
+      .object({ before: z.object({ ratio: z.number(), ratioText: z.string() }) })
+      .parse(JSON.parse(reading.stdout)).before;
+    expect(before.ratio).toBeCloseTo(4.4989, 4);
+    expect(before.ratioText).toBe('4.49:1');
+  });
+
+  it('gives the other direction its floored text too', async () => {
+    const { code, body } = await fit('#cccccc', '--against', '#777777', '--mode', 'dark');
+    expect(code).toBe(1);
+    const alternative = body.result.alternative;
+    if (alternative === undefined) return expect.fail('no alternative');
+    expect(alternative.achievedText).toBe(ratio(alternative.achieved));
   });
 
   it('moves a failing colour until it passes', async () => {

@@ -17,7 +17,14 @@ import type {
   TokenOutcome,
   TokenSet,
 } from '@polykinesis/oklch-solver';
-import { audit, auditContrast, constraintsFor, parseEmittedOklch } from '@polykinesis/oklch-solver';
+import {
+  LIGHTNESS_MAX,
+  audit,
+  auditContrast,
+  constraintsFor,
+  defaultConfig,
+  parseEmittedOklch,
+} from '@polykinesis/oklch-solver';
 import type { Graded, GradedPair, SideRead } from './commands/check.ts';
 
 /** One row per foreground: the pair it holds with the least margin. */
@@ -27,6 +34,8 @@ export interface TokenRow {
   readonly required: number;
   /** Null when either value is missing or unreadable; the failure says which. */
   readonly achieved: number | null;
+  /** The Achieved cell: floored, or `unreadable`. Quote this rather than rounding `achieved`. */
+  readonly achievedText: string;
   readonly solve: SolveSummary;
 }
 
@@ -66,6 +75,8 @@ export interface ModeReport {
   readonly failures: readonly FailureEntry[];
   /** One line per failure, kept so Markdown and JSON say the same words. */
   readonly failureLines: readonly string[];
+  /** One line per clamped token, with what to change, if anything. Same words in both. */
+  readonly clampedLines: readonly string[];
 }
 
 export interface Report {
@@ -115,9 +126,16 @@ function buildModeReport(set: TokenSet, config: SolverConfig): ModeReport {
       : outcome === undefined
         ? { kind: 'not-solved' }
         : summarise(outcome);
-    return { token, ...pair, solve };
+    return { token, ...pair, achievedText: achievedText(pair.achieved), solve };
   });
 
+  // A clamped token whose own pairs all pass needs no change, whatever else fails.
+  const failing = new Set(
+    result.failures.flatMap((failure) => [
+      failure.constraint.foreground,
+      failure.constraint.background,
+    ]),
+  );
   return {
     mode: set.mode,
     tokens: set.tokens.size,
@@ -126,7 +144,44 @@ function buildModeReport(set: TokenSet, config: SolverConfig): ModeReport {
     rows,
     failures: result.failures.map(toEntry),
     failureLines: result.failures.map(describe),
+    clampedLines: rows.flatMap((row) =>
+      row.solve.kind === 'clamped'
+        ? [clampLine(row.token, row.solve, set.mode, config.neutral.depth, !failing.has(row.token))]
+        : [],
+    ),
   };
+}
+
+const DEFAULT_DEPTH = defaultConfig.neutral.depth;
+
+/** The greys that sit on the page: their room in dark mode is set by how light it is. */
+const isNeutral = (token: string): boolean =>
+  token.startsWith('text-') || token === 'border-strong';
+
+/**
+ * Why a token missed its target, and what to change. A dark token stopped at the top of
+ * the lightness range has no room left on the page: `neutral.depth` is the cause, whatever
+ * its chroma, so the line says so rather than send the reader after the wrong field.
+ */
+function clampLine(
+  token: string,
+  solve: Extract<SolveSummary, { kind: 'clamped' }>,
+  mode: Mode,
+  depth: number,
+  /** Every pair this token is on meets WCAG, whatever other tokens do. */
+  ownPairsHold: boolean,
+): string {
+  const stop = `${token} could not reach its ${String(solve.target)}:1 target by moving lightness. It stops at L ${String(solve.lightnessBound)}.`;
+  if (ownPairsHold) return `${stop} Every pair still meets WCAG; nothing has to change.`;
+  const atTop = mode === 'dark' && solve.lightnessBound === LIGHTNESS_MAX;
+  const now = `now ${String(depth)}; default ${String(DEFAULT_DEPTH)}`;
+  if (atTop && isNeutral(token)) {
+    return `${stop} The dark page is too light: lower neutral.depth (${now}).`;
+  }
+  if (atTop && depth > DEFAULT_DEPTH) {
+    return `${stop} Lower neutral.depth first (${now}), then its chroma or hue.`;
+  }
+  return `${stop} Lower its chroma or change its hue.`;
 }
 
 function summarise(outcome: TokenOutcome): SolveSummary {
@@ -181,6 +236,11 @@ export function ratio(value: number): string {
   return `${(Math.floor(value * 100) / 100).toFixed(2)}:1`;
 }
 
+/** A ratio as every table cell and `…Text` field shows it; null is a side that was not read. */
+export function achievedText(achieved: number | null): string {
+  return achieved === null ? 'unreadable' : ratio(achieved);
+}
+
 function solveCell(solve: SolveSummary): string {
   switch (solve.kind) {
     case 'satisfied':
@@ -205,7 +265,7 @@ export function reportMarkdown(report: Report): string {
       row.token,
       row.against,
       ratio(row.required),
-      row.achieved === null ? 'unreadable' : ratio(row.achieved),
+      row.achievedText,
       ...(showSolve ? [solveCell(row.solve)] : []),
     ];
     const heading = [
@@ -222,14 +282,9 @@ export function reportMarkdown(report: Report): string {
       `|${heading.map(() => ' --- |').join('')}`,
       ...mode.rows.map((row) => `| ${cells(row).join(' | ')} |`),
     ];
-    const clamped = mode.rows.flatMap((row) =>
-      row.solve.kind === 'clamped'
-        ? [
-            `- ${row.token} could not reach its ${String(row.solve.target)}:1 target by moving lightness. It stops at L ${String(row.solve.lightnessBound)}. Lower its chroma or change its hue.`,
-          ]
-        : [],
-    );
-    if (clamped.length > 0) lines.push('', '### Clamped', '', ...clamped);
+    if (mode.clampedLines.length > 0) {
+      lines.push('', '### Clamped', '', ...mode.clampedLines.map((line) => `- ${line}`));
+    }
     if (mode.failureLines.length > 0) {
       lines.push('', '### Unmet', '', ...mode.failureLines.map((line) => `- ${line}`));
     }
@@ -255,6 +310,8 @@ export interface PairRow {
   readonly required: number;
   /** Null when either side could not be read; the failure line says why. */
   readonly achieved: number | null;
+  /** The Achieved cell: floored, or `unreadable`. Quote this rather than rounding `achieved`. */
+  readonly achievedText: string;
   readonly holds: boolean;
 }
 
@@ -271,6 +328,51 @@ export interface CheckReport {
   readonly themes: readonly ThemeCheck[];
   /** What a reader should know about how rows were graded: imports, sRGB, translucency. */
   readonly notes: readonly string[];
+  /** Colour properties no pair grades and `ignore` does not list. They do not change `ok`. */
+  readonly uncovered: readonly string[];
+}
+
+const NUMBERED = /^(.*?)(\d+)$/;
+const PLAIN_NUMBER = /^(?:0|[1-9]\d*)$/;
+
+/**
+ * Properties as the Notes line names them, in order, with a numbered family written once:
+ * `--chart-1` to `--chart-5` as `--chart-1..5`. Only a plain run collapses: no gap, no
+ * number twice, no leading zero. Any other family is listed as written, each where it was,
+ * so the line never names a property the file does not declare.
+ */
+export function collapseFamilies(properties: readonly string[]): string[] {
+  const families = new Map<string, string[]>();
+  for (const property of properties) {
+    const match = NUMBERED.exec(property);
+    if (match?.[1] === undefined || match[2] === undefined) continue;
+    families.set(match[1], [...(families.get(match[1]) ?? []), match[2]]);
+  }
+  const written = new Set<string>();
+  const out: string[] = [];
+  for (const property of properties) {
+    const prefix = NUMBERED.exec(property)?.[1];
+    const range = prefix === undefined ? undefined : plainRun(families.get(prefix) ?? []);
+    if (prefix === undefined || range === undefined) {
+      out.push(property);
+      continue;
+    }
+    if (written.has(prefix)) continue;
+    written.add(prefix);
+    out.push(`${prefix}${range}`);
+  }
+  return out;
+}
+
+/** `1..5` for suffixes written plainly that run from 1 to 5, each once; else undefined. */
+function plainRun(suffixes: readonly string[]): string | undefined {
+  if (suffixes.length < 2 || !suffixes.every((suffix) => PLAIN_NUMBER.test(suffix))) {
+    return undefined;
+  }
+  const sorted = suffixes.map(Number).sort((a, b) => a - b);
+  const first = sorted[0] ?? 0;
+  if (!sorted.every((n, i) => n === first + i)) return undefined;
+  return `${String(first)}..${String(sorted.at(-1) ?? first)}`;
 }
 
 function sideCell(property: string, side: SideRead): string {
@@ -367,10 +469,16 @@ export function buildCheckReport(graded: Graded): CheckReport {
       failureLines,
     };
   });
+  if (graded.uncovered.length > 0) {
+    notes.add(
+      `No pair grades ${collapseFamilies(graded.uncovered).join(', ')}. Pair each where it is painted, or list it under ignore with the reason.`,
+    );
+  }
   return {
     ok: themes.every((theme) => theme.holding === theme.checked),
     themes,
     notes: [...notes],
+    uncovered: graded.uncovered,
   };
 }
 
@@ -383,6 +491,7 @@ function pairRow(entry: GradedPair): PairRow {
     background: sideCell(background, entry.background),
     required,
     achieved: entry.achieved,
+    achievedText: achievedText(entry.achieved),
     holds: entry.achieved !== null && entry.achieved >= required,
   };
 }
@@ -402,7 +511,7 @@ export function checkMarkdown(report: CheckReport): string {
             row.foreground,
             row.background,
             ratio(row.required),
-            row.achieved === null ? 'unreadable' : ratio(row.achieved),
+            row.achievedText,
           ].join(' | ')} |`,
       ),
     ];

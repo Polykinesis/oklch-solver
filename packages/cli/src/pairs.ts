@@ -55,11 +55,23 @@ const pair = z.strictObject({
     ),
 });
 
-/** Theme names label the report, so two the same would be ambiguous; a repeated pair is a mistake. */
-function uniqueThemesAndPairs(
+const ignored = z.strictObject({
+  property,
+  reason: z
+    .string()
+    .min(1)
+    .describe('Why it is not graded, such as: card edges and dividers, which WCAG sets no ratio.'),
+});
+
+/**
+ * Theme names label the report, so two the same would be ambiguous; a repeated pair is a
+ * mistake; and a property is either graded or ignored, never both, once each.
+ */
+function consistent(
   file: {
     themes: readonly { name: string }[];
     pairs: readonly { foreground: string; background: string }[];
+    ignore?: readonly { property: string }[];
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -92,6 +104,34 @@ function uniqueThemesAndPairs(
       params: { expected: 'each foreground and background pair once' },
     });
   });
+  const paired = new Map<string, number>();
+  file.pairs.forEach((entry, i) => {
+    for (const name of [entry.foreground, entry.background]) {
+      if (!paired.has(name)) paired.set(name, i);
+    }
+  });
+  const ignoredAt = new Map<string, number>();
+  file.ignore?.forEach((entry, i) => {
+    const pairIndex = paired.get(entry.property);
+    const first = ignoredAt.get(entry.property);
+    if (pairIndex !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ignore', i, 'property'],
+        message: `pairs[${String(pairIndex)}] grades ${entry.property}, so it cannot also be ignored.`,
+        params: { expected: 'a property that no pair names' },
+      });
+    } else if (first !== undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['ignore', i, 'property'],
+        message: `ignore[${String(first)}] already names ${entry.property}.`,
+        params: { expected: 'each ignored property once' },
+      });
+    } else {
+      ignoredAt.set(entry.property, i);
+    }
+  });
 }
 
 export const pairsSchema = z
@@ -103,9 +143,16 @@ export const pairsSchema = z
       .readonly()
       .describe('Where each theme lives in the stylesheet. Every pair is graded in every theme.'),
     pairs: z.array(pair).min(1).readonly().describe('Foreground and background pairs to grade.'),
+    ignore: z
+      .array(ignored)
+      .readonly()
+      .exactOptional()
+      .describe(
+        'Colour properties deliberately left ungraded, each with the reason. check names every other colour property no pair grades.',
+      ),
   })
   .describe('An oklch-solver pairs file, for check.')
-  .superRefine(uniqueThemesAndPairs);
+  .superRefine(consistent);
 
 export interface Theme {
   readonly name: string;
@@ -122,20 +169,28 @@ export interface Pair {
   readonly required: number;
 }
 
+export interface Ignored {
+  readonly property: string;
+  readonly reason: string;
+}
+
 export interface PairsFile {
   readonly themes: readonly Theme[];
   readonly pairs: readonly Pair[];
+  /** Empty when the file has none. */
+  readonly ignore: readonly Ignored[];
 }
 
 export function parsePairs(input: unknown): ParseResult<PairsFile> {
   const result = pairsSchema.safeParse(input);
   if (result.success) {
-    const { themes, pairs } = result.data;
+    const { themes, pairs, ignore = [] } = result.data;
     return {
       kind: 'valid',
       value: {
         themes,
         pairs: pairs.map((entry) => ({ ...entry, required: PAIR_RATIOS[entry.kind] })),
+        ignore,
       },
     };
   }

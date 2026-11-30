@@ -14,12 +14,15 @@ import { parseEmittedOklch } from '@polykinesis/oklch-solver';
 import type { ConfigError, DarkSelector, ParseResult } from '../config.ts';
 import { DARK_SELECTORS } from '../config.ts';
 import { buildReport, reportJson, reportMarkdown } from '../report.ts';
+import { checkWiring } from '../wiring.ts';
 import type { CommandOutcome } from './shared.ts';
 import { loadConfig, readText } from './shared.ts';
 
 export interface AuditOptions {
   readonly tokens: string;
   readonly config: string;
+  /** The project's own stylesheet, checked for wiring as well; see wiring.ts. */
+  readonly stylesheet?: string | undefined;
   readonly json: boolean;
 }
 
@@ -38,8 +41,31 @@ export async function auditCommand(options: AuditOptions): Promise<CommandOutcom
   if (sets.kind === 'invalid') return sets;
 
   const report = buildReport(sets.value, config.value);
-  const output = options.json ? reportJson(report) : reportMarkdown(report);
-  return { kind: report.ok ? 'pass' : 'unmet', output };
+  const { stylesheet } = options;
+  if (stylesheet === undefined) {
+    const output = options.json ? reportJson(report) : reportMarkdown(report);
+    return { kind: report.ok ? 'pass' : 'unmet', output };
+  }
+
+  const sheet = await readText(stylesheet, '--stylesheet');
+  if (sheet.kind === 'invalid') return sheet;
+  const wiring = checkWiring(sheet.value, stylesheet, options.tokens, sets.value, config.value);
+  if (wiring.kind === 'invalid') return wiring;
+  const wired = wiring.value.length === 0;
+  const ok = report.ok && wired;
+  const output = options.json
+    ? reportJson(
+        { ...report, ok },
+        { stylesheet: { file: stylesheet, ok: wired, failureLines: wiring.value } },
+      )
+    : `${reportMarkdown(report)}\n${[
+        `## stylesheet: ${stylesheet}`,
+        '',
+        ...(wired
+          ? ['Imports the solved files in order and declares none of their properties.']
+          : ['### Unmet', '', ...wiring.value.map((line) => `- ${line}`)]),
+      ].join('\n')}\n`;
+  return { kind: ok ? 'pass' : 'unmet', output };
 }
 
 /** Whitespace and quote style do not change a selector; anything else does. */

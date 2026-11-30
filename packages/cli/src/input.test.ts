@@ -2,7 +2,7 @@ import { isInGamut } from '@polykinesis/oklch-solver';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import type { ConfigError } from './config.ts';
-import { paintOver, parseColor, readCssColor } from './input.ts';
+import { isColourText, paintOver, parseColor, readCssColor } from './input.ts';
 
 function valueOf(input: string) {
   const result = parseColor(input, '<colour>');
@@ -280,5 +280,38 @@ describe('paintOver', () => {
   it('clips a colour outside sRGB before mixing, and paints inside sRGB', () => {
     const wide = { l: 0.9, c: 0.35, h: 150 };
     expect(isInGamut(paintOver(wide, 0.5, white))).toBe(true);
+  });
+});
+
+describe('isColourText', () => {
+  it('counts a colour function only when it is the whole value', () => {
+    for (const colour of [
+      'color-mix(in oklch, var(--a) 40%, white)',
+      'light-dark(#fff, #000)',
+      'hsl(0 0% 0% / 0.1)',
+      'oklch(0.5 0.1 250 / calc(0.5 * 1))',
+    ]) {
+      expect(isColourText(colour), colour).toBe(true);
+    }
+  });
+
+  it('does not count a shadow, a gradient or a list that holds a colour', () => {
+    for (const notColour of [
+      '0 1px 3px 0px hsl(0 0% 0% / 0.1)',
+      '0 1px 3px 0px hsl(0 0% 0% / 0.1), 0 1px 2px -1px hsl(0 0% 0% / 0.1)',
+      'oklch(0 0 0 / 0.1) 0 1px 2px',
+      'linear-gradient(to right, oklch(0.5 0.1 250), white)',
+      'hsl(0 0% 0%), hsl(0 0% 100%)',
+    ]) {
+      expect(isColourText(notColour), notColour).toBe(false);
+    }
+  });
+
+  it('keeps bare channels, hex and named colours, and drops keywords that paint nothing', () => {
+    expect(isColourText('222.2 84% 4.9%')).toBe(true);
+    expect(isColourText('#2563eb')).toBe(true);
+    expect(isColourText('rebeccapurple')).toBe(true);
+    expect(isColourText('transparent')).toBe(false);
+    expect(isColourText('0.5rem')).toBe(false);
   });
 });

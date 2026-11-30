@@ -157,6 +157,94 @@ export function readCss(css: string, file: string, themes: readonly Theme[]): Pa
   };
 }
 
+const DARK_SCHEME = normaliseMedia('(prefers-color-scheme: dark)');
+const DARK_SELECTORS = ['.dark', '[data-theme="dark"]'];
+
+/**
+ * The themes a stylesheet declares custom properties in, for `pairs` to draft from: light on
+ * `:root` (or a Tailwind v4 `@theme` block when no `:root` declares any), dark on `.dark`,
+ * `[data-theme="dark"]` or `:root` inside `@media (prefers-color-scheme: dark)`, in that
+ * order. Each dark form found is its own theme. Read where `readCss` reads, so every theme
+ * found here is one `check` can grade.
+ */
+export function findThemes(css: string, file: string): ParseResult<readonly Theme[]> {
+  let root: Root;
+  try {
+    root = parse(css, { from: file });
+  } catch (error) {
+    if (!(error instanceof CssSyntaxError)) throw error;
+    return {
+      kind: 'invalid',
+      errors: [
+        {
+          path: '<file.css>',
+          got: `${JSON.stringify(file)}, line ${String(error.line ?? '?')}: ${error.reason}`,
+          expected: 'a stylesheet that parses',
+        },
+      ],
+    };
+  }
+
+  // One object, not `let`s: assignments inside the walk callback are invisible to narrowing.
+  const found: {
+    light: boolean;
+    tailwindTheme: boolean;
+    schemeMedia: string | undefined;
+    darkSelectors: Set<string>;
+  } = { light: false, tailwindTheme: false, schemeMedia: undefined, darkSelectors: new Set() };
+  root.walk((node) => {
+    const isTheme = node.type === 'atrule' && node.name.toLowerCase() === 'theme';
+    if (node.type !== 'rule' && !isTheme) return;
+    if (!node.some((child) => child.type === 'decl' && child.prop.startsWith('--'))) return;
+    const context = contextOf(node);
+    if (context === undefined) return;
+    if (node.type === 'atrule') {
+      if (context.length === 0) found.tailwindTheme = true;
+      return;
+    }
+    const selectors = node.selectors.map(normaliseSelector);
+    if (context.length === 0) {
+      if (selectors.includes(':root')) found.light = true;
+      for (const dark of DARK_SELECTORS) {
+        if (selectors.includes(dark)) found.darkSelectors.add(dark);
+      }
+    } else if (context.length === 1 && context[0] === DARK_SCHEME && selectors.includes(':root')) {
+      found.schemeMedia ??= atRulesFrom(node.parent).find(
+        (at) => at.name.toLowerCase() === 'media',
+      )?.params;
+    }
+  });
+
+  const { schemeMedia } = found;
+  const darks: Theme[] = [
+    ...DARK_SELECTORS.filter((selector) => found.darkSelectors.has(selector)).map((selector) => ({
+      name: 'dark',
+      selector,
+    })),
+    ...(schemeMedia === undefined ? [] : [{ name: 'dark', selector: ':root', media: schemeMedia }]),
+  ].map((theme, i) => (i === 0 ? theme : { ...theme, name: `dark-${String(i + 1)}` }));
+  const first: Theme[] = found.light
+    ? [{ name: 'light', selector: ':root' }]
+    : found.tailwindTheme
+      ? [{ name: 'light', selector: '@theme' }]
+      : [];
+  const themes = [...first, ...darks];
+  if (first.length === 0) {
+    return {
+      kind: 'invalid',
+      errors: [
+        {
+          path: '<file.css>',
+          got: `${JSON.stringify(file)}: no :root or @theme block declaring custom properties`,
+          expected: 'a stylesheet whose colours are custom properties on :root or in @theme',
+          hint: 'pairs drafts from custom properties. Colours written straight into rules have no name a pair can grade.',
+        },
+      ],
+    };
+  }
+  return { kind: 'valid', value: themes };
+}
+
 /** The `@media` preludes around a node, or undefined if it sits where nothing is read. */
 function contextOf(node: Rule | AtRule): readonly string[] | undefined {
   const media: string[] = [];

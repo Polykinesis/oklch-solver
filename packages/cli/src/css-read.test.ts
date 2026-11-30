@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CssRead, Resolution } from './css-read.ts';
-import { readCss, resolve, specificity } from './css-read.ts';
+import { findThemes, readCss, resolve, specificity } from './css-read.ts';
 import type { Theme } from './pairs.ts';
 
 const LIGHT: Theme = { name: 'light', selector: ':root' };
@@ -14,6 +14,52 @@ function read(css: string, themes: readonly Theme[] = [LIGHT, DARK]): CssRead {
 
 const text = (resolution: Resolution): string =>
   resolution.kind === 'value' ? resolution.text : `<${resolution.kind}>`;
+
+describe('findThemes', () => {
+  const themesOf = (css: string): readonly Theme[] => {
+    const result = findThemes(css, 'styles.css');
+    if (result.kind === 'invalid') return expect.fail(JSON.stringify(result.errors));
+    return result.value;
+  };
+
+  it('finds shadcn: light on :root, dark on .dark, looking through @layer', () => {
+    expect(
+      themesOf(`@layer base { :root { --background: #fff; } }
+.dark { --background: #000; }`),
+    ).toEqual([LIGHT, DARK]);
+  });
+
+  it('finds [data-theme="dark"], whatever the quotes', () => {
+    expect(themesOf(`:root { --bg: #fff; } [data-theme='dark'] { --bg: #000; }`)).toEqual([
+      LIGHT,
+      { name: 'dark', selector: '[data-theme="dark"]' },
+    ]);
+  });
+
+  it('finds :root under prefers-color-scheme, keeping the media as written', () => {
+    expect(
+      themesOf(`:root { --bg: #fff; }
+@media (prefers-color-scheme: dark) { :root { --bg: #000; } }`),
+    ).toEqual([LIGHT, { name: 'dark', selector: ':root', media: '(prefers-color-scheme: dark)' }]);
+  });
+
+  it('reads a Tailwind v4 @theme block when no :root declares a property', () => {
+    expect(themesOf('@import "tailwindcss";\n@theme { --color-brand: #2563eb; }')).toEqual([
+      { name: 'light', selector: '@theme' },
+    ]);
+  });
+
+  it('names a second dark form apart, so every theme name is unique', () => {
+    expect(
+      themesOf(`:root { --bg: #fff; } .dark { --bg: #000; } [data-theme="dark"] { --bg: #111; }`),
+    ).toEqual([LIGHT, DARK, { name: 'dark-2', selector: '[data-theme="dark"]' }]);
+  });
+
+  it('refuses a stylesheet with no custom properties on :root or in @theme', () => {
+    const result = findThemes('.card { color: #333; } .dark { --bg: #000; }', 'styles.css');
+    expect(result.kind).toBe('invalid');
+  });
+});
 
 describe('readCss', () => {
   it('reads each theme from its own block', () => {
