@@ -12,7 +12,9 @@ checked. A pair left out is named by `check`, but never graded.
 
 - The themes it finds in the stylesheet (see "Finding the themes" below).
 - shadcn/ui's pairs wherever the stylesheet declares both colours, with the input border and the
-  focus ring as `non-text`.
+  focus ring as `non-text`. The focus ring is drafted as shadcn's components draw it. The halo
+  `ring-ring/50` paints at 50%, so it gets `alpha` 0.5, on `--background` and on `--card`. The
+  solid `border-ring` gets a pair on `--card`.
 - Every `--x-foreground` on its `--x`.
 - `--border` and `--sidebar-border` under `ignore`: decorative, so WCAG sets them no ratio.
 
@@ -65,12 +67,16 @@ JSON, checked against a schema before anything is read. The schema for editors i
 | `pairs[].foreground` | The custom property painted on top, with its `--`: `--muted-foreground`. |
 | `pairs[].background` | The custom property it sits on: `--card`. |
 | `pairs[].kind` | `text` (4.5:1, WCAG 1.4.3), `large-text` (3:1: 24px, or 18.66px bold), or `non-text` (3:1, WCAG 1.4.11: input borders, focus rings, icons that carry meaning). |
+| `pairs[].alpha` | Optional, above 0 and at most 1: the opacity of the class that paints the foreground, `0.5` for `ring-ring/50`. The pair is graded as painted over its background at that opacity, times any alpha the colour has. Leave it out for a solid colour. A fraction, not a percentage: `/50` is `0.5`. |
 | `ignore[].property` | Optional. A colour property deliberately not graded: `--border`. |
 | `ignore[].reason` | Why, in a few words: `Card edges and dividers, which WCAG sets no ratio.` |
 
-Every pair is graded in every theme. At least one theme and one pair; a pair may not repeat. A
-property is paired or ignored, never both, and ignored once. Names are property names, not
-`var(--x)`. A worked pairs file: `oklch-solver help check`.
+Every pair is graded in every theme. At least one theme and one pair; a pair may not repeat at
+the same `alpha`, so a solid pair and a painted one on the same two properties can both be
+declared. Never set or change `alpha` to make a pair pass: it states what the components paint.
+Only a rule in the stylesheet that draws the colour solid changes how it is graded
+(`oklch-solver help check`). A property is paired or ignored, never both, and ignored once.
+Names are property names, not `var(--x)`. A worked pairs file: `oklch-solver help check`.
 
 ## Finding the themes
 

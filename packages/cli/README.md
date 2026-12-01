@@ -189,7 +189,9 @@ stylesheet as `pairs.json` or to `--out`. It never overwrites one (exit 2). It f
 themes (`:root`, `.dark`, `[data-theme="dark"]`, `:root` under
 `prefers-color-scheme: dark`, or `@theme` alone), drafts shadcn/ui's pairs where the
 stylesheet declares both colours (input border and focus ring as `non-text`) and every
-`--x-foreground` on its `--x`, and puts `--border` and `--sidebar-border` under `ignore`. It
+`--x-foreground` on its `--x`, and puts `--border` and `--sidebar-border` under `ignore`. The
+focus ring is drafted as shadcn's components paint it: at 50% (`ring-ring/50`) on
+`--background` and on `--card`, and solid (`border-ring`) on `--card`. It
 prints why each pair is there, every colour property it could not classify, and the `check`
 command to run. A stylesheet with none of those names is exit 2: write the pairs by hand.
 
@@ -219,6 +221,7 @@ sits on which:
 | `themes[].media` | Optional `@media` condition around that rule, such as `(prefers-color-scheme: dark)`. |
 | `pairs[].foreground`, `.background` | Custom property names, with `--`. |
 | `pairs[].kind` | `text` (4.5:1), `large-text` (3:1) or `non-text` (3:1). |
+| `pairs[].alpha` | Optional, above 0 and at most 1. The opacity the class that paints the foreground applies: `0.5` for `ring-ring/50`. It multiplies any alpha the colour has, and the pair is graded as painted over its background. The same two properties can be paired solid and at an alpha. |
 | `ignore[].property`, `.reason` | Optional. A colour property deliberately not graded, and why. A property is paired or ignored, never both. |
 
 `pairs` drafts this file. Every pair is graded in every theme. Any colour property the
@@ -240,9 +243,26 @@ colours do not change the exit code. What it reads:
   later in the file. So a `:root` override written after `.dark` changes dark too, as it does
   in the browser. `@theme` ranks as `:root` in Tailwind's `theme` layer. A class on `<body>`
   instead, which would let the theme's own value win, is not modelled.
-- A translucent foreground is graded as painted on its pair's background, mixed in
-  gamma-encoded sRGB as browsers composite. A translucent background fails its row: what
-  shows through it is not in the pair.
+- A translucent foreground, or one a pair paints at an `alpha`, is graded as painted on its
+  pair's background, mixed in gamma-encoded sRGB as browsers composite. A translucent
+  background fails its row: what shows through it is not in the pair.
+- A focus rule that draws `--ring` solid. It must be outside any `@layer` and under no
+  `@media`. Every selector must end in `:focus-visible`. It must set a solid `outline` in
+  `var(--ring)` and clear Tailwind's ring with `--tw-ring-shadow: 0 0 #0000`. When such rules
+  cover shadcn's actions (`button`, `a[href]`, the button-like roles) and fields (`input`,
+  `textarea`, `select`, `[role="combobox"]`), each `--ring` pair is graded solid, whatever its
+  `alpha`. The Notes name:
+  - partial coverage;
+  - a rule inside `@layer`, which loses to Tailwind's `outline-none` unless its layer comes
+    after `utilities`;
+  - one under `@media`;
+  - one whose outline width is 0 or can't be read;
+  - one that leaves the ring shadow (`none`, `initial`, `unset` and transparent shadows all
+    clear it).
+
+  A rule that covers every control but not shadcn's input groups still grades the ring solid,
+  with a line under Unmet that changes no count. A rule with no `outline-offset` above 0 is
+  flush, and `--ring` is then also graded on `--primary`.
 - Anything else fails its row with the reason, never skipped: named colours, `light-dark()`,
   `color-mix()`, `calc()`, an alpha of `none`, and bare channel lists such as `222 84% 5%`. An
   `oklch()` outside sRGB is graded as written, with a note.
@@ -250,9 +270,34 @@ colours do not change the exit code. What it reads:
   `@media` no theme names, which is not read.
 
 The report is a section per theme: `## light: 5 of 7 pairs hold`, a table of every pair with
-what each side resolved to, what it needs and what it achieves (floored), `### Unmet`, and
-`## Notes`. Exit 0 when every pair holds, 1 when any does not, 2 for a stylesheet or pairs file
-it cannot use, including a theme that matches no block.
+what each side resolved to (`at 50%` where painted at an alpha), what it needs and what it
+achieves (floored), `### Unmet`, then `## Suggestions` and `## Notes`. Exit 0 when every pair
+holds, 1 when any does not, 2 for a stylesheet or pairs file it cannot use, including a theme
+that matches no block.
+
+**Suggestions** are changes to the stylesheet that `check` has proved would make failing pairs
+pass. There is one so far, `focus-outline`. It appears when a `--ring` pair at an alpha below 1
+fails and no rule draws the ring solid. It gives:
+
+- the rule, to add exactly as written at the end of the file, outside any `@layer`;
+- per theme, the ring's tightest ratio now, and with the rule alone;
+- the cost of each way to pass, in words, with the ratio it reaches. "Rule, then `--ring`" is
+  the rule plus any change of value still needed. "No rule, `--ring`" keeps the translucent
+  ring.
+
+The words are "no change", "barely moves" (lightness moves under 0.05), "visibly darker" or
+"visibly lighter", and "near-black" or "near-white". No solved value is printed: the values
+are what `--fix` gives. On shadcn/ui's default neutral theme:
+
+```text
+| Theme | Now | Rule alone | Rule, then --ring | No rule, --ring |
+| --- | --- | --- | --- | --- |
+| light | 1.54:1 | 2.59:1 | barely moves, 3.10:1 | near-black, 3.10:1 |
+| dark | 1.86:1 | 3.78:1 | no change, 3.78:1 | visibly lighter, 3.10:1 |
+```
+
+Run `check` again once the rule is in. It finds the rule and grades the ring solid. Never edit
+the pairs file to make a suggestion pass.
 
 **`--fix`** (needs `--key`) writes a repaired copy, `<name>.fixed.css` beside the source or
 `--out`, and never writes the source:
@@ -262,6 +307,12 @@ it cannot use, including a theme that matches no block.
   the highest ratio among them plus 0.1, keeping its hue and as much chroma as sRGB allows.
   One that paints different colours in different themes through `var()`, a fallback another
   theme skips included, is a conflict, since replacing it would change them all.
+- A value in any pair painted at an `alpha` (and not drawn solid by a focus rule) is solved as
+  painted instead. It takes the lightness nearest its own at which every pair it is in clears,
+  each painted at its alpha, keeping hue and as much chroma as sRGB allows. A translucent one
+  keeps its own alpha, since the class caps its opacity. The output says how far it moved in
+  the same words as a suggestion. Without the focus rule, shadcn's ring
+  turns near-black in light, and so does the solid border drawn in it.
 - A translucent value keeps its colour; its alpha is raised to the lowest whole percent that
   clears every pair it is in. One that would have to become opaque is a conflict.
 - Backgrounds never move. Repaired values are written as `oklch()`, under a one-line header.
@@ -408,8 +459,12 @@ failures, failureLines, clampedLines }] }`; `solve` adds `files`, the paths writ
 `before` and `after` are `{ css, l, c, h, ratio, ratioText }` and a clamped result's
 `alternative` carries `achievedText`; without a key,
 `{ ok, given, against, required, before, keyRequired }`. `check` prints `{ ok, themes: [{ theme,
-checked, holding, rows, failureLines }], notes, uncovered }`, each row with `achievedText`;
-`--fix` adds `changes` (`{ property, line, before, after, tightest, tightestText }`),
+checked, holding, rows, failureLines }], notes, uncovered, suggestions }`. Each row has
+`alpha` (the opacity it was graded at) and `achievedText`. Each suggestion is
+`{ id, property, css, where, themes: [{ theme, now, ruleAlone, withRule, keepHalo }], verify }`,
+and each route is `{ kind: "unchanged", reaches }`, `{ kind: "moves", band, reaches }` or
+`{ kind: "none" }`.
+`--fix` adds `changes` (`{ property, line, before, after, tightest, tightestText, band? }`),
 `conflicts` and `file`. Each `…Text` field is the ratio as the text output prints it,
 floored to two places: quote it rather than rounding the number. On a conflict `themes` grades the
 stylesheet as it stands, `changes` is empty and `file` is null. Invalid input and a refused key print

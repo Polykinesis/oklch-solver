@@ -55,12 +55,13 @@ export async function pairsCommand({ css, out, json }: PairsOptions): Promise<Co
 
   const file: PairsFile = {
     themes: themes.value,
-    pairs: draft.pairs.map(({ label, foreground, background, kind }) => ({
+    pairs: draft.pairs.map(({ label, foreground, background, kind, alpha }) => ({
       label,
       foreground,
       background,
       kind,
       required: PAIR_RATIOS[kind],
+      alpha: alpha ?? 1,
     })),
     ignore: draft.ignore,
   };
@@ -72,11 +73,12 @@ export async function pairsCommand({ css, out, json }: PairsOptions): Promise<Co
   const document = {
     $schema: pairsSchemaUrl(await packageVersion()),
     themes: themes.value,
-    pairs: draft.pairs.map(({ label, foreground, background, kind }) => ({
+    pairs: draft.pairs.map(({ label, foreground, background, kind, alpha }) => ({
       label,
       foreground,
       background,
       kind,
+      ...(alpha === undefined ? {} : { alpha }),
     })),
     ...(draft.ignore.length > 0 ? { ignore: draft.ignore } : {}),
   };

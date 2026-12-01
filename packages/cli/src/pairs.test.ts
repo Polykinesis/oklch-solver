@@ -28,11 +28,82 @@ describe('parsePairs', () => {
       value: {
         themes: valid.themes,
         pairs: [
-          { ...valid.pairs[0], required: 4.5 },
-          { ...valid.pairs[1], required: 3 },
+          { ...valid.pairs[0], required: 4.5, alpha: 1 },
+          { ...valid.pairs[1], required: 3, alpha: 1 },
         ],
         ignore: [],
       },
+    });
+  });
+
+  describe('alpha, the opacity of the class that paints the foreground', () => {
+    const solid = {
+      label: 'Focus ring',
+      foreground: '--ring',
+      background: '--background',
+      kind: 'non-text',
+    };
+    const painted = { ...solid, label: 'Focus ring as painted (ring-ring/50)', alpha: 0.5 };
+
+    it('reads it, and is 1 when the pair names none', () => {
+      const result = parsePairs({ ...valid, pairs: [solid, painted] });
+      if (result.kind === 'invalid') return expect.fail(JSON.stringify(result.errors));
+      expect(result.value.pairs.map((entry) => entry.alpha)).toEqual([1, 0.5]);
+    });
+
+    it('grades the same two properties at two alphas, but not at one alpha twice', () => {
+      expect(errorsOf({ ...valid, pairs: [painted, { ...painted, label: 'Again' }] })).toEqual([
+        expect.objectContaining({
+          path: 'pairs[1]',
+          expected: 'each foreground and background pair once',
+          hint: 'pairs[0] already grades --ring on --background at alpha 0.5.',
+        }),
+      ]);
+    });
+
+    it('takes alpha 1 as the solid pair it is', () => {
+      const [error] = errorsOf({ ...valid, pairs: [solid, { ...solid, alpha: 1 }] });
+      expect(error).toMatchObject({
+        path: 'pairs[1]',
+        hint: 'pairs[0] already grades --ring on --background.',
+      });
+    });
+
+    it('refuses 0 and anything above 1, explaining a percentage', () => {
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: 50 }] })).toEqual([
+        {
+          path: 'pairs[0].alpha',
+          got: '50',
+          expected: 'a number of at most 1',
+          hint: 'alpha is a fraction of 1, not a percentage: a class written /50 paints at 0.5.',
+        },
+      ]);
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: '50%' }] })[0]).toMatchObject({
+        path: 'pairs[0].alpha',
+        expected: 'a number',
+        hint: 'alpha is a fraction of 1, not a percentage: a class written /50 paints at 0.5.',
+      });
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: 0 }] })).toEqual([
+        {
+          path: 'pairs[0].alpha',
+          got: '0',
+          expected: 'a number above 0',
+          hint: 'At alpha 0 or below nothing is painted, so there is nothing to grade. Omit alpha for a solid colour.',
+        },
+      ]);
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: -0.5 }] })[0]?.hint).toBe(
+        'At alpha 0 or below nothing is painted, so there is nothing to grade. Omit alpha for a solid colour.',
+      );
+    });
+
+    it('reads only a whole number from 2 to 100 as a percentage', () => {
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: 1.5 }] })).toEqual([
+        { path: 'pairs[0].alpha', got: '1.5', expected: 'a number of at most 1' },
+      ]);
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: 150 }] })[0]?.hint).toBeUndefined();
+      expect(errorsOf({ ...valid, pairs: [{ ...solid, alpha: 2 }] })[0]?.hint).toBe(
+        'alpha is a fraction of 1, not a percentage: a class written /2 paints at 0.02.',
+      );
     });
   });
 
@@ -145,5 +216,18 @@ describe('pairsJsonSchema', () => {
     // The root, a theme, a pair, an ignored property.
     expect(JSON.stringify(pairsJsonSchema).match(/"additionalProperties":false/g)).toHaveLength(4);
     expect(JSON.stringify(pairsJsonSchema)).not.toContain('readOnly');
+  });
+
+  it('bounds alpha to (0, 1] and leaves it optional', () => {
+    expect(pairsJsonSchema).toMatchObject({
+      properties: {
+        pairs: {
+          items: {
+            properties: { alpha: { type: 'number', exclusiveMinimum: 0, maximum: 1 } },
+            required: ['label', 'foreground', 'background', 'kind'],
+          },
+        },
+      },
+    });
   });
 });

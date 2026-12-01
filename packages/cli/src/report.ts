@@ -26,6 +26,9 @@ import {
   parseEmittedOklch,
 } from '@polykinesis/oklch-solver';
 import type { Graded, GradedPair, SideRead } from './commands/check.ts';
+import { shadcn } from './libraries/shadcn.ts';
+import type { RouteCost, Suggestion } from './suggest.ts';
+import { suggest } from './suggest.ts';
 
 /** One row per foreground: the pair it holds with the least margin. */
 export interface TokenRow {
@@ -304,9 +307,11 @@ export function reportJson(
 export interface PairRow {
   readonly label: string;
   readonly kind: string;
-  /** The property and what it resolved to, as the table cell shows them. */
+  /** The property and what it resolved to, as the table cell shows them, with any alpha. */
   readonly foreground: string;
   readonly background: string;
+  /** The class opacity the foreground was graded at; 1 for solid. */
+  readonly alpha: number;
   readonly required: number;
   /** Null when either side could not be read; the failure line says why. */
   readonly achieved: number | null;
@@ -330,6 +335,8 @@ export interface CheckReport {
   readonly notes: readonly string[];
   /** Colour properties no pair grades and `ignore` does not list. They do not change `ok`. */
   readonly uncovered: readonly string[];
+  /** Changes to the stylesheet `check` has proved, with each route's cost as a band. */
+  readonly suggestions: readonly Suggestion[];
 }
 
 const NUMBERED = /^(.*?)(\d+)$/;
@@ -433,6 +440,7 @@ export function readFailures(entry: GradedPair, theme: string): string[] {
 
 export function buildCheckReport(graded: Graded): CheckReport {
   const notes = new Set(graded.read.notes);
+  const gap = inputGroupGap(graded);
   const themes = graded.themes.map((theme, index): ThemeCheck => {
     const entries = graded.pairs.filter((entry) => entry.theme === index);
     const rows = entries.map((entry) => pairRow(entry));
@@ -444,6 +452,7 @@ export function buildCheckReport(graded: Graded): CheckReport {
         ? [`${label}: ${ratio(entry.achieved)}, needs ${ratio(required)}`]
         : [];
     });
+    if (gap !== undefined) failureLines.push(gap);
     for (const entry of entries) {
       for (const [property, side] of [
         [entry.pair.foreground, entry.foreground],
@@ -469,6 +478,7 @@ export function buildCheckReport(graded: Graded): CheckReport {
       failureLines,
     };
   });
+  for (const note of focusNotes(graded)) notes.add(note);
   if (graded.uncovered.length > 0) {
     notes.add(
       `No pair grades ${collapseFamilies(graded.uncovered).join(', ')}. Pair each where it is painted, or list it under ignore with the reason.`,
@@ -479,16 +489,107 @@ export function buildCheckReport(graded: Graded): CheckReport {
     themes,
     notes: [...notes],
     uncovered: graded.uncovered,
+    suggestions: suggest(graded),
   };
+}
+
+/**
+ * What the focus rules mean for the ring's pairs: which rules paint and which do not, and
+ * why. Nothing when no pair grades the ring.
+ */
+function focusNotes(graded: Graded): string[] {
+  const { ring, fill } = shadcn;
+  const rings = graded.pairs.filter((entry) => entry.pair.foreground === ring);
+  if (rings.length === 0) return [];
+  const { rules, coverage } = graded.focus;
+  const notes: string[] = [];
+  for (const rule of rules) {
+    const at = ruleAt([rule.line]);
+    switch (rule.kind) {
+      case 'found':
+        break;
+      case 'layered':
+        notes.push(
+          `${at} is inside ${rule.layer === '' ? 'an anonymous @layer' : `@layer ${rule.layer}`}. A layered rule loses to Tailwind's outline-none unless its layer comes after utilities, so check does not count it. Move it out of @layer.`,
+        );
+        break;
+      case 'no-outline':
+        notes.push(
+          Number.isFinite(Number.parseFloat(rule.width))
+            ? `${at} sets the outline width to ${rule.width}, which draws nothing, so check does not count it.`
+            : `${at} sets the outline width to ${rule.width}, which check cannot read, so it does not count it.`,
+        );
+        break;
+      case 'conditional':
+        notes.push(
+          `${at} applies only under ${rule.condition}, so check grades ${ring} as if it were absent.`,
+        );
+        break;
+      case 'keeps-halo':
+        notes.push(
+          `${at} does not clear --tw-ring-shadow, so the translucent ring still draws under the outline. Add --tw-ring-shadow: 0 0 #0000; to it.`,
+        );
+        break;
+    }
+  }
+  if (coverage === undefined) return notes;
+  const found = rules.filter((rule) => rule.kind === 'found');
+  const at = ruleAt(found.map((rule) => rule.line));
+  const missing = [...coverage.missing.actions, ...coverage.missing.fields];
+  if (rings.some((entry) => entry.pair.alpha < 1)) {
+    if (missing.length > 0) {
+      notes.push(
+        `${at} leaves ${missing.join(', ')} on the translucent ring, so pairs on ${ring} with an alpha are graded at it.`,
+      );
+    } else {
+      notes.push(
+        `${at} draws ${ring} as a solid outline on every control, so pairs on ${ring} with an alpha are graded solid.`,
+      );
+    }
+  }
+  if (coverage.flush && rings.some((entry) => entry.pair.background === fill)) {
+    const flush = ruleAt(found.filter((rule) => rule.flush).map((rule) => rule.line));
+    notes.push(
+      `${flush} has no outline-offset above 0, so the outline meets the control's own fill. check also grades ${ring} on ${fill}.`,
+    );
+  }
+  return notes;
+}
+
+/**
+ * The Unmet line for input groups a rule that draws the ring solid leaves out. They still
+ * paint the translucent ring on their container, which the solid grading hides, so it sits
+ * with the failures, though it changes no count and no exit code: a project without input
+ * groups has nothing to fix (owner, 2026-12-01).
+ */
+function inputGroupGap(graded: Graded): string | undefined {
+  const { coverage } = graded.focus;
+  if (coverage === undefined || coverage.inputGroups) return undefined;
+  if (coverage.missing.actions.length > 0 || coverage.missing.fields.length > 0) return undefined;
+  const painted = graded.pairs.some(
+    (entry) => entry.pair.foreground === shadcn.ring && entry.pair.alpha < 1,
+  );
+  if (!painted) return undefined;
+  const group = shadcn.inputGroup.split(':has(')[0] ?? shadcn.inputGroup;
+  return `Input groups, if the project uses them: the focus rule does not cover ${group}, so they still draw the translucent ring, which this report grades solid. Add ${shadcn.inputGroup} to its selectors to cover them.`;
+}
+
+/** `The focus rule at line 3`, or `The focus rules at lines 3 and 9`. */
+function ruleAt(lines: readonly number[]): string {
+  if (lines.length === 1) return `The focus rule at line ${String(lines[0])}`;
+  const head = lines.slice(0, -1).map(String).join(', ');
+  return `The focus rules at lines ${head} and ${String(lines.at(-1))}`;
 }
 
 function pairRow(entry: GradedPair): PairRow {
   const { label, kind, foreground, background, required } = entry.pair;
+  const painted = entry.alpha < 1 ? ` at ${percent(entry.alpha)}` : '';
   return {
     label,
     kind,
-    foreground: sideCell(foreground, entry.foreground),
+    foreground: `${sideCell(foreground, entry.foreground)}${painted}`,
     background: sideCell(background, entry.background),
+    alpha: entry.alpha,
     required,
     achieved: entry.achieved,
     achievedText: achievedText(entry.achieved),
@@ -520,8 +621,47 @@ export function checkMarkdown(report: CheckReport): string {
     }
     return lines.join('\n');
   });
+  if (report.suggestions.length > 0) {
+    sections.push(['## Suggestions', ...report.suggestions.map(suggestionMarkdown)].join('\n\n'));
+  }
   if (report.notes.length > 0) {
     sections.push(['## Notes', '', ...report.notes.map((note) => `- ${note}`)].join('\n'));
   }
   return `${sections.join('\n\n')}\n`;
+}
+
+/** One suggestion: what it does, the CSS, and each route's cost per theme. Never a value. */
+function suggestionMarkdown(suggestion: Suggestion): string {
+  const { property } = suggestion;
+  const heading = ['Theme', 'Now', 'Rule alone', `Rule, then ${property}`, `No rule, ${property}`];
+  const where = suggestion.where.charAt(0).toLowerCase() + suggestion.where.slice(1, -1);
+  return [
+    `### ${suggestion.id}: draw ${property} as a solid outline`,
+    '',
+    `A class paints ${property} translucent, and the focus ring fails where it does. This rule draws ${property} as a solid 2px outline, 2px from the control, and clears the translucent ring. Add it exactly as written, ${where}:`,
+    '',
+    // Tildes, so the report can be pasted inside a backtick fence and still close where it should.
+    '~~~css',
+    `${suggestion.css}~~~`,
+    '',
+    `| ${heading.join(' | ')} |`,
+    `|${heading.map(() => ' --- |').join('')}`,
+    ...suggestion.themes.map(
+      (theme) =>
+        `| ${[theme.theme, theme.now, theme.ruleAlone, routeCell(theme.withRule), routeCell(theme.keepHalo)].join(' | ')} |`,
+    ),
+    '',
+    suggestion.verify,
+  ].join('\n');
+}
+
+function routeCell(cost: RouteCost): string {
+  switch (cost.kind) {
+    case 'unchanged':
+      return `no change, ${cost.reaches}`;
+    case 'moves':
+      return `${cost.band}, ${cost.reaches}`;
+    case 'none':
+      return 'no lightness clears';
+  }
 }

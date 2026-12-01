@@ -59,13 +59,7 @@ export async function solveCommand(options: SolveOptions): Promise<CommandOutcom
           // Bindings are inert without the values, so they never ship alone: tokens.css
           // holds every colour and the Tailwind file only points at it.
           outputs.set('tokens.css', toCss(sets, config.value.darkSelector));
-          outputs.set(
-            'tokens.tailwind.css',
-            toTailwind(
-              config.value,
-              sets.map((set) => set.mode),
-            ),
-          );
+          outputs.set('tokens.tailwind.css', toTailwind(config.value, sets));
           break;
         }
         case 'dtcg':

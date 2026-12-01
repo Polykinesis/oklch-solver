@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { link, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { focusRuleCss, shadcn } from '../libraries/shadcn.ts';
 import { ratio } from '../report.ts';
 import { checkCommand } from './check.ts';
 import { defaultOut, fixCommand } from './fix.ts';
@@ -380,5 +382,93 @@ describe('defaultOut', () => {
     expect(defaultOut('src/styles.css')).toBe('src/styles.fixed.css');
     expect(defaultOut('theme.CSS')).toBe('theme.fixed.css');
     expect(defaultOut('tokens')).toBe('tokens.fixed.css');
+  });
+});
+
+describe('check --fix on painted pairs', () => {
+  const SHADCN = readFileSync(new URL('../fixtures/shadcn-neutral.css', import.meta.url), 'utf8');
+  const lineOf = (text: string, needle: string): number =>
+    text.split('\n').findIndex((line) => line.includes(needle)) + 1;
+  const HALO = {
+    label: 'Focus ring as painted (ring-ring/50)',
+    foreground: '--ring',
+    background: '--background',
+    kind: 'non-text',
+    alpha: 0.5,
+  };
+  const RING = {
+    themes: [
+      { name: 'light', selector: ':root' },
+      { name: 'dark', selector: '.dark' },
+    ],
+    pairs: [
+      HALO,
+      { ...HALO, label: 'Focus ring as painted, on card', background: '--card' },
+      { label: 'Focus ring on card', foreground: '--ring', background: '--card', kind: 'non-text' },
+    ],
+  };
+
+  it('keeps the halo when no rule draws the ring solid, and says what that costs', async () => {
+    const paths = await files(SHADCN, RING);
+    const json = await fixCommand({ ...paths, out: undefined, json: true });
+    if (json.kind !== 'pass') return expect.fail(json.kind);
+    const light = lineOf(SHADCN, '--ring: oklch(0.708 0 0);');
+    const dark = lineOf(SHADCN, '--ring: oklch(0.556 0 0);');
+    expect(JSON.parse(json.output)).toMatchObject({
+      ok: true,
+      changes: [
+        { property: '--ring', line: light, after: 'oklch(0.2669 0 0)', band: 'near-black' },
+        { property: '--ring', line: dark, after: 'oklch(0.7702 0 0)', band: 'visibly lighter' },
+      ],
+    });
+    const copy = join(dir, 'styles.fixed.css');
+    expect((await checkCommand({ css: copy, pairs: paths.pairs, json: false })).kind).toBe('pass');
+
+    const markdown = await fix(paths);
+    if (markdown.kind !== 'pass') return expect.fail(markdown.kind);
+    expect(markdown.output).toContain(
+      `--ring (line ${String(light)}) is solved as painted at its class's opacity, and turns near-black. Anything drawn in it solid, such as a focus border, changes with it.`,
+    );
+  });
+
+  it('solves a translucent ring as painted too, keeping its alpha, as the suggestion says', async () => {
+    // The class caps it at 50%, so raising its own alpha cannot clear: lightness has to move.
+    const css = SHADCN.replace('--ring: oklch(0.708 0 0);', '--ring: oklch(0.708 0 0 / 90%);');
+    const paths = await files(css, RING);
+    const checked = await checkCommand({ ...paths, json: true });
+    if (checked.kind !== 'unmet') return expect.fail(checked.kind);
+    const suggestion = z
+      .object({
+        suggestions: z.array(
+          z.object({ themes: z.array(z.object({ keepHalo: z.object({ band: z.string() }) })) }),
+        ),
+      })
+      .parse(JSON.parse(checked.output));
+    const outcome = await fixCommand({ ...paths, out: undefined, json: true });
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+    const light = lineOf(css, '--ring: oklch(0.708 0 0 / 90%);');
+    const change = z
+      .object({
+        changes: z.array(z.object({ line: z.number(), after: z.string(), band: z.string() })),
+      })
+      .parse(JSON.parse(outcome.output))
+      .changes.find((entry) => entry.line === light);
+    expect(change?.after).toMatch(/^oklch\(0\.\d+ 0 0 \/ 90%\)$/);
+    expect(change?.band).toBe('near-black');
+    expect(suggestion.suggestions[0]?.themes[0]?.keepHalo.band).toBe(change?.band);
+  });
+
+  it('moves light only, and a little, once the rule is in', async () => {
+    const paths = await files(`${SHADCN}\n${focusRuleCss(shadcn)}`, RING);
+    const outcome = await fixCommand({ ...paths, out: undefined, json: true });
+    if (outcome.kind !== 'pass') return expect.fail(outcome.kind);
+    const parsed = z
+      .object({ changes: z.array(z.object({ property: z.string(), after: z.string() })) })
+      .parse(JSON.parse(outcome.output));
+    expect(parsed.changes).toHaveLength(1);
+    const lightness = Number(/^oklch\(([\d.]+) 0 0\)$/.exec(parsed.changes[0]?.after ?? '')?.[1]);
+    expect(lightness).toBeGreaterThan(0.65);
+    expect(lightness).toBeLessThan(0.708);
+    expect(outcome.output).not.toContain('"band"');
   });
 });

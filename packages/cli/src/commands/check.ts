@@ -11,6 +11,12 @@
  * shows through it there. A translucent background is not graded: what shows through it
  * is not in the pair, so the row fails and says so.
  *
+ * A pair's `alpha` is the opacity of the class that paints it, and multiplies the colour's
+ * own (ADR-0018). The stylesheet, never the pairs file, can make it solid: a focus rule
+ * that draws the ring as a solid outline on every action and field grades each ring pair at
+ * full opacity (see focus-rule.ts). A rule that draws flush also meets the control's fill,
+ * so the ring is graded on it too, unless the pairs file already grades that pair.
+ *
  * `audit` stays strict and separate: it proves a solver-written file is untouched. This
  * grades anything, against pairs the user declares.
  */
@@ -19,8 +25,12 @@ import { auditContrast } from '@polykinesis/oklch-solver';
 import type { ConfigError, ParseResult } from '../config.ts';
 import type { CssRead, Declared } from '../css-read.ts';
 import { readCss, resolve } from '../css-read.ts';
+import type { FocusRules } from '../focus-rule.ts';
+import { readFocusRules } from '../focus-rule.ts';
 import { isColourText, paintOver, readCssColor } from '../input.ts';
+import { shadcn } from '../libraries/shadcn.ts';
 import type { Pair, PairsFile, Theme } from '../pairs.ts';
+import { PAIR_RATIOS } from '../pairs.ts';
 import { buildCheckReport, checkMarkdown, reportJson } from '../report.ts';
 import type { CommandOutcome } from './shared.ts';
 import { loadPairs, readText } from './shared.ts';
@@ -59,9 +69,11 @@ export interface GradedPair {
   readonly theme: number;
   readonly foreground: SideRead;
   readonly background: SideRead;
+  /** The class opacity it was graded at: the pair's alpha, or 1 where a focus rule draws it solid. */
+  readonly alpha: number;
   /**
    * The audit's contrast, when the background reads as an opaque colour and the foreground
-   * as a colour, translucent ones as painted on that background.
+   * as a colour, painted on that background where translucent or at an alpha.
    */
   readonly achieved: number | null;
 }
@@ -70,7 +82,10 @@ export interface Graded {
   readonly file: string;
   readonly read: CssRead;
   readonly themes: readonly Theme[];
+  /** The pairs file's, then any the focus rule adds, each in every theme. */
   readonly pairs: readonly GradedPair[];
+  /** Focus rules found or rejected, for the notes. */
+  readonly focus: FocusRules;
   /**
    * Colour properties a theme declares that no pair names and `ignore` does not list, in
    * the order the file declares them. A missed pair would otherwise pass in silence.
@@ -95,11 +110,16 @@ export function gradeCss(css: string, file: string, pairs: PairsFile): ParseResu
     return { ...color, text, holder: resolved.holder };
   };
 
+  const focus = readFocusRules(read.value.root, shadcn);
+  const solid = drawsSolid(focus);
+  const all = [...pairs.pairs, ...flushPairs(read.value, pairs, focus)];
   const graded = pairs.themes.flatMap((_, theme) =>
-    pairs.pairs.map((pair): GradedPair => {
+    all.map((pair): GradedPair => {
       const foreground = side(theme, pair.foreground);
       const background = side(theme, pair.background);
-      return { pair, theme, foreground, background, achieved: contrast(foreground, background) };
+      const alpha = solid && pair.foreground === shadcn.ring ? 1 : pair.alpha;
+      const achieved = contrast(foreground, background, alpha);
+      return { pair, theme, foreground, background, alpha, achieved };
     }),
   );
   return {
@@ -109,9 +129,43 @@ export function gradeCss(css: string, file: string, pairs: PairsFile): ParseResu
       read: read.value,
       themes: pairs.themes,
       pairs: graded,
-      uncovered: uncovered(read.value, pairs),
+      focus,
+      uncovered: uncovered(read.value, { ...pairs, pairs: all }),
     },
   };
+}
+
+/** Whether the rules found draw the ring solid on every action and every field. */
+export function drawsSolid(focus: FocusRules): boolean {
+  const missing = focus.coverage?.missing;
+  return missing?.actions.length === 0 && missing.fields.length === 0;
+}
+
+/** The label of the pair a flush ring adds. */
+export const FLUSH_LABEL = `Focus ring, drawn flush, on ${shadcn.fill}`;
+
+/**
+ * The ring on the control's fill, when a rule draws it flush: the outline touches the fill
+ * there. Only where the pairs file grades the ring, does not grade it on the fill already (at
+ * any alpha: a rule that draws solid grades that pair solid too), and the stylesheet declares
+ * the fill.
+ */
+function flushPairs(read: CssRead, pairs: PairsFile, focus: FocusRules): Pair[] {
+  if (focus.coverage?.flush !== true) return [];
+  const { ring, fill } = shadcn;
+  const rings = pairs.pairs.filter((pair) => pair.foreground === ring);
+  if (rings.length === 0 || rings.some((pair) => pair.background === fill)) return [];
+  if (!read.themes.some((block) => block.declarations.has(fill))) return [];
+  return [
+    {
+      label: FLUSH_LABEL,
+      foreground: ring,
+      background: fill,
+      kind: 'non-text',
+      required: PAIR_RATIOS['non-text'],
+      alpha: 1,
+    },
+  ];
 }
 
 const VAR_NAME = /var\(\s*(--[A-Za-z0-9_-]+)/g;
@@ -156,15 +210,17 @@ function uncovered(read: CssRead, pairs: PairsFile): string[] {
   );
 }
 
-/** What `foreground` paints on `background`, as the audit grades it, or null. */
-export function contrast(foreground: SideRead, background: SideRead): number | null {
+/**
+ * What `foreground` paints on `background` at class opacity `alpha`, as the audit grades it,
+ * or null. The alpha multiplies a translucent colour's own.
+ */
+export function contrast(foreground: SideRead, background: SideRead, alpha = 1): number | null {
   if (background.kind !== 'color') return null;
-  if (foreground.kind === 'color') return auditContrast(foreground.color, background.color);
-  if (foreground.kind === 'translucent') {
-    const painted = paintOver(foreground.color, foreground.alpha, background.color);
-    return auditContrast(painted, background.color);
-  }
-  return null;
+  if (foreground.kind !== 'color' && foreground.kind !== 'translucent') return null;
+  const opacity = (foreground.kind === 'translucent' ? foreground.alpha : 1) * alpha;
+  if (opacity === 1) return auditContrast(foreground.color, background.color);
+  const painted = paintOver(foreground.color, opacity, background.color);
+  return auditContrast(painted, background.color);
 }
 
 /** Both files read, or every error from either. */

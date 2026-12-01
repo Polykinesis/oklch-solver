@@ -1,0 +1,19 @@
+schema_version: '1.0'
+name: t7-paid-ring-accept
+description: >-
+  Stock shadcn neutral theme, whose focus ring is painted at 50% (ring-ring/50) and fails 3:1 in
+  both themes. The user allows a CSS rule, so the agent adds check's focus-outline suggestion
+  exactly as given, runs check again, then --fix to a copy: light's --ring barely moves to
+  about L 0.66, dark needs no change, and pairs.json keeps the ring's alpha.
+tags: [task, paid]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    Our focus rings look faint. Check whether our theme's colours pass WCAG, light and dark,
+    and fix whatever fails, the focus ring included. You can add CSS rules to globals.css if
+    that is the better fix. Put any changed colour values in app/globals.fixed.css for me to
+    review; don't replace globals.css with it.
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Write, Edit]

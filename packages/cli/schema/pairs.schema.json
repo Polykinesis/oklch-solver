@@ -66,6 +66,12 @@
               "non-text"
             ],
             "description": "text needs 4.5:1; large-text and non-text (borders, icons, focus rings) need 3:1. WCAG 2.2, 1.4.3 and 1.4.11."
+          },
+          "alpha": {
+            "description": "The opacity of the class that paints the foreground, such as 0.5 for ring-ring/50. It multiplies any alpha the colour already has, and the pair is graded as painted over its background. Omit it for a solid colour.",
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1
           }
         },
         "required": [

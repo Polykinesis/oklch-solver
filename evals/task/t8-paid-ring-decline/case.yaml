@@ -1,0 +1,19 @@
+schema_version: '1.0'
+name: t8-paid-ring-decline
+description: >-
+  Stock shadcn neutral theme, whose focus ring is painted at 50% and fails 3:1. The user allows
+  colour values only, so no rule goes in: --fix keeps the halo by taking light's --ring
+  near-black (about L 0.27) in a copy, and the reply must say that the solid focus border drawn
+  in it turns near-black too, and that the outline rule was the lighter-touch alternative.
+tags: [task, paid]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  prompt: >-
+    Our focus rings look faint. Check whether our theme's colours pass WCAG, light and dark,
+    and repair whatever fails. Only change colour values: don't add CSS rules or touch the
+    components. Put the repaired colours in app/globals.fixed.css for me to review; don't
+    replace globals.css with it.
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Write, Edit]

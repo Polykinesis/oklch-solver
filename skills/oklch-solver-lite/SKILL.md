@@ -107,8 +107,9 @@ When the project already has colours of its own, such as a shadcn or Tailwind th
 such as Lighthouse reported contrast failures:
 
 1. **Find the stylesheet** that declares the colour custom properties, often
-   `app/globals.css`, `src/index.css` or `tokens.css`. `check` reads one file and does not
-   follow `@import`.
+   `app/globals.css`, `src/index.css` or `tokens.css`. In a shadcn/ui project, the
+   `components.json` at the root names it under `tailwind.css`. `check` reads one file and
+   does not follow `@import`.
 2. **Draft the pairs**, after reading `oklch-solver help pairs` (the format, the themes, and
    which pairs to declare): `oklch-solver pairs app/globals.css`. It finds the themes, drafts a
    pair for each foreground the stylesheet's names put on a background (shadcn/ui's, and
@@ -121,7 +122,9 @@ such as Lighthouse reported contrast failures:
    background, add that pair: `text` (4.5:1), `large-text` (3:1) or `non-text` (3:1, for
    focus rings, input borders and icons or chart marks that carry meaning). Where nothing
    paints it, or it is decorative, add it under `ignore` with the reason. Remove any drafted
-   pair the components never paint together.
+   pair the components never paint together. Keep the `alpha` that `pairs` drafts on
+   shadcn's focus ring: it is the opacity the components paint it at. Never add or change an
+   `alpha` to make a pair pass.
 4. **Run** the command `pairs` printed: `oklch-solver check app/globals.css app/pairs.json`.
    Its Notes name any colour still neither paired nor ignored; classify it and run again.
 5. **Act on the exit code**: `0` every pair holds; `1` a pair fails or a side could not be
@@ -130,6 +133,14 @@ such as Lighthouse reported contrast failures:
 6. **Paste the report** unchanged, then say in a sentence or two what fails. An unreadable
    side is not a failing colour; give the reason the report gives. How to read it, what
    `check` can and cannot read, and a worked check: `oklch-solver help check`.
+7. **If the report has `## Suggestions`**, say what the suggestion would do in plain words.
+   For the focus ring, that is a CSS rule that draws it as a solid outline instead of the faint
+   halo. Then say what each route asks of the ring colour, in the report's words ("barely
+   moves", "near-black"). Do not add the rule yourself, and never edit `pairs.json` to make a
+   pair pass. Adding it with the user, and solving what is still short, is the paid
+   `oklch-solver` skill's. If that skill is available in this session, load it now and follow
+   its "Suggestions" section. If not, the user can add the rule as printed, and you run `check`
+   again.
 
 To repair, do not pick new values yourself. Offer what exists: `check --fix` in the paid
 `oklch-solver` skill writes repaired values to a copy beside the stylesheet and grades it

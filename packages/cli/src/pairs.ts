@@ -53,6 +53,14 @@ const pair = z.strictObject({
     .describe(
       'text needs 4.5:1; large-text and non-text (borders, icons, focus rings) need 3:1. WCAG 2.2, 1.4.3 and 1.4.11.',
     ),
+  alpha: z
+    .number()
+    .gt(0)
+    .lte(1)
+    .exactOptional()
+    .describe(
+      'The opacity of the class that paints the foreground, such as 0.5 for ring-ring/50. It multiplies any alpha the colour already has, and the pair is graded as painted over its background. Omit it for a solid colour.',
+    ),
 });
 
 const ignored = z.strictObject({
@@ -65,12 +73,14 @@ const ignored = z.strictObject({
 
 /**
  * Theme names label the report, so two the same would be ambiguous; a repeated pair is a
- * mistake; and a property is either graded or ignored, never both, once each.
+ * mistake; and a property is either graded or ignored, never both, once each. A pair is the
+ * same pair at the same alpha only: the solid border and the halo a class paints at half
+ * opacity are both real, on the same two properties.
  */
 function consistent(
   file: {
     themes: readonly { name: string }[];
-    pairs: readonly { foreground: string; background: string }[];
+    pairs: readonly { foreground: string; background: string; alpha?: number }[];
     ignore?: readonly { property: string }[];
   },
   ctx: z.RefinementCtx,
@@ -91,16 +101,18 @@ function consistent(
   });
   const seen = new Map<string, number>();
   file.pairs.forEach((entry, i) => {
-    const id = `${entry.foreground}|${entry.background}`;
+    const alpha = entry.alpha ?? 1;
+    const id = `${entry.foreground}|${entry.background}|${String(alpha)}`;
     const first = seen.get(id);
     if (first === undefined) {
       seen.set(id, i);
       return;
     }
+    const at = alpha === 1 ? '' : ` at alpha ${String(alpha)}`;
     ctx.addIssue({
       code: 'custom',
       path: ['pairs', i],
-      message: `pairs[${String(first)}] already grades ${entry.foreground} on ${entry.background}.`,
+      message: `pairs[${String(first)}] already grades ${entry.foreground} on ${entry.background}${at}.`,
       params: { expected: 'each foreground and background pair once' },
     });
   });
@@ -167,6 +179,11 @@ export interface Pair {
   readonly kind: PairKind;
   /** The ratio the kind requires. */
   readonly required: number;
+  /**
+   * The opacity of the class that paints the foreground, multiplying the colour's own; 1 when
+   * the pair names none. Below 1, the pair is graded as painted over its background.
+   */
+  readonly alpha: number;
 }
 
 export interface Ignored {
@@ -189,7 +206,11 @@ export function parsePairs(input: unknown): ParseResult<PairsFile> {
       kind: 'valid',
       value: {
         themes,
-        pairs: pairs.map((entry) => ({ ...entry, required: PAIR_RATIOS[entry.kind] })),
+        pairs: pairs.map((entry) => ({
+          ...entry,
+          required: PAIR_RATIOS[entry.kind],
+          alpha: entry.alpha ?? 1,
+        })),
         ignore,
       },
     };
@@ -216,7 +237,28 @@ function hintFor(issue: z.core.$ZodIssue, value: unknown): string | undefined {
   if (field === 'kind' && typeof value === 'number') {
     return 'The kind fixes the ratio: text is 4.5, large-text and non-text are 3.';
   }
+  if (field === 'alpha') return alphaHint(issue, value);
   return undefined;
+}
+
+/**
+ * Tailwind writes opacity as a whole percentage (`/50`); the pair takes the fraction it paints
+ * at. Only a whole number from 2 to 100 reads as one: 1.5 is more likely a slip than `/1.5`.
+ */
+function alphaHint(issue: z.core.$ZodIssue, value: unknown): string | undefined {
+  if (issue.code === 'too_small') {
+    return 'At alpha 0 or below nothing is painted, so there is nothing to grade. Omit alpha for a solid colour.';
+  }
+  const percent =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && /^\d+%$/.test(value)
+        ? Number(value.slice(0, -1))
+        : undefined;
+  if (percent === undefined || !Number.isInteger(percent) || percent < 2 || percent > 100) {
+    return undefined;
+  }
+  return `alpha is a fraction of 1, not a percentage: a class written /${String(percent)} paints at ${String(percent / 100)}.`;
 }
 
 /** Draft-07, as the config schema, with the TypeScript-only `readOnly` stripped. */

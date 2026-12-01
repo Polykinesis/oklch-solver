@@ -11,6 +11,14 @@
  *   fallback included, is a conflict: replacing it would change a theme no pair covers.
  * - Backgrounds never move. A value that is also another pair's background is graded
  *   again after the move, with the rest of the copy.
+ * - A value in any pair a class paints at an alpha (ADR-0018), as `check` grades it, goes
+ *   through the painted solve instead: the lightness nearest its own at which every pair it
+ *   is in clears, each painted at its alpha, keeping hue and as much chroma as sRGB allows.
+ *   A translucent one keeps its own alpha too: the class caps its opacity, so raising that
+ *   alpha cannot clear, and the suggestions' routes cost it the same way.
+ *   With no focus rule drawing the ring solid, that is the route that keeps the translucent
+ *   ring, and the output says how far the value moved, in words, since anything drawn in it
+ *   solid, such as a focus border, moves with it.
  * - A translucent value is graded as painted, as `check` grades it, and keeps its colour:
  *   its alpha is raised to the lowest whole percent at which every pair it is in clears its
  *   ratio plus the headroom (or, failing that, the ratio alone), written as `oklch(… / N%)`.
@@ -41,6 +49,8 @@ import type { Declaration } from 'postcss';
 import type { ConfigError } from '../config.ts';
 import type { CssRead } from '../css-read.ts';
 import { resolve } from '../css-read.ts';
+import type { PaintedTarget } from '../painted-solve.ts';
+import { paintedSolve } from '../painted-solve.ts';
 import type { CheckReport } from '../report.ts';
 import {
   buildCheckReport,
@@ -50,6 +60,8 @@ import {
   readFailures,
   reportJson,
 } from '../report.ts';
+import type { Band } from '../suggest.ts';
+import { band } from '../suggest.ts';
 import type { GradedPair, SideRead } from './check.ts';
 import { contrast, gradeCss, holds, loadCheckInputs } from './check.ts';
 import type { CommandOutcome } from './shared.ts';
@@ -76,6 +88,8 @@ interface Change {
   readonly tightest: number;
   /** `tightest` floored, as the table shows it. Quote this rather than rounding `tightest`. */
   readonly tightestText: string;
+  /** How far a value solved as painted moved, in words. Only for those. */
+  readonly band?: Band;
 }
 
 /** `styles.css` becomes `styles.fixed.css`, beside it. */
@@ -148,6 +162,31 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
       problems.push(
         `${name}: its value, ${node.value}, goes through var() and paints different colours in different themes (${[...texts].join(', ')}), so replacing it would change them all. Give each theme its own declaration.`,
       );
+      continue;
+    }
+    // A class that paints at an alpha caps the opacity, so raising a translucent value's own
+    // alpha cannot clear: its lightness moves instead, and it keeps the alpha it has.
+    if (entries.some((entry) => entry.alpha < 1)) {
+      const own = foreground.kind === 'translucent' ? foreground.alpha : 1;
+      const solved = paintedSolve(foreground.color, paintedTargets(entries, own));
+      if (solved === undefined) {
+        problems.push(
+          `${name}: no lightness clears every pair it is in, each painted at the opacity its class paints it (${[...new Set(entries.map((entry) => percent(entry.alpha)))].join(', ')})${own < 1 ? `, times its own ${percent(own)}` : ''}. Draw it solid, or change its hue.`,
+        );
+        continue;
+      }
+      const emitted = formatOklch(solved.color);
+      const after = own < 1 ? `${emitted.slice(0, -1)} / ${percent(own)})` : emitted;
+      planned.push([node, after]);
+      changes.push({
+        property: node.prop,
+        line,
+        before: foreground.text,
+        after,
+        tightest: solved.tightest,
+        tightestText: ratio(solved.tightest),
+        band: band(foreground.color, solved.color),
+      });
       continue;
     }
     if (foreground.kind === 'translucent') {
@@ -234,6 +273,13 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
     (change) =>
       `| ${change.property} | ${String(change.line)} | ${change.before} | ${change.after} | ${change.tightestText} |`,
   );
+  const painted = changes.flatMap((change) =>
+    change.band === undefined
+      ? []
+      : [
+          `${change.property} (line ${String(change.line)}) is solved as painted at its class's opacity, and ${moved(change.band)}. Anything drawn in it solid, such as a focus border, changes with it.`,
+        ],
+  );
   return {
     kind: 'pass',
     output: [
@@ -243,6 +289,7 @@ export async function fixCommand(options: FixOptions): Promise<CommandOutcome> {
       '| --- | --- | --- | --- | --- |',
       ...rows,
       '',
+      ...(painted.length > 0 ? [...painted, ''] : []),
       `Wrote ${out}. ${options.css} is unchanged. Graded again:`,
       '',
       checkMarkdown(repaired),
@@ -282,7 +329,30 @@ function colorText(entry: GradedPair): string {
 
 type Translucent = Extract<SideRead, { kind: 'translucent' }>;
 
-/** Whether `foreground` at `alpha` clears every pair's ratio plus `margin`. */
+/** A band as the end of a sentence: `turns near-black`, `barely moves`. */
+function moved(band: Band): string {
+  return band === 'barely moves' ? band : `turns ${band}`;
+}
+
+/** Each pair as the painted solve takes it: its background, and the alpha `check` graded at. */
+function paintedTargets(entries: readonly GradedPair[], own: number): PaintedTarget[] {
+  return entries.flatMap((entry) =>
+    entry.background.kind === 'color'
+      ? [
+          {
+            background: entry.background.color,
+            alpha: own * entry.alpha,
+            required: entry.pair.required,
+          },
+        ]
+      : [],
+  );
+}
+
+/**
+ * Whether `foreground` at `alpha` clears every pair's ratio plus `margin`, each pair's class
+ * painting it at that pair's alpha on top.
+ */
 function clearsAt(
   foreground: Translucent,
   alpha: number,
@@ -291,7 +361,7 @@ function clearsAt(
 ): boolean {
   return entries.every(
     (entry) =>
-      (contrast({ ...foreground, alpha }, entry.background) ?? 0) >=
+      (contrast({ ...foreground, alpha }, entry.background, entry.alpha) ?? 0) >=
       Math.min(entry.pair.required + margin, MAX_RATIO),
   );
 }
@@ -327,7 +397,9 @@ function repairAlpha(
   return {
     text: `${emitted.slice(0, -1)} / ${percent(alpha)})`,
     tightest: Math.min(
-      ...entries.map((entry) => contrast({ ...foreground, alpha }, entry.background) ?? 0),
+      ...entries.map(
+        (entry) => contrast({ ...foreground, alpha }, entry.background, entry.alpha) ?? 0,
+      ),
     ),
   };
 }

@@ -5,13 +5,18 @@ import {
   defaultConfig,
   parseEmittedOklch,
 } from '@polykinesis/oklch-solver';
-import type { Mode, SolverConfig } from '@polykinesis/oklch-solver';
+import type { Mode, SolverConfig, TokenSet } from '@polykinesis/oklch-solver';
 import { describe, expect, it } from 'vitest';
 import type { CliConfig } from '../config.ts';
+import { focusRuleCss, shadcn as library } from '../libraries/shadcn.ts';
 import type { TailwindBindings } from './tailwind.ts';
 import { tailwindBindings, toTailwind } from './tailwind.ts';
 
 const MODES: readonly Mode[] = ['light', 'dark'];
+
+/** The token sets solve hands the exporter, one per mode. */
+const setsOf = (config: SolverConfig, modes: readonly Mode[] = MODES): TokenSet[] =>
+  modes.map((mode) => buildTokens(config, mode));
 
 const short = (config: SolverConfig = defaultConfig): CliConfig => ({
   ...config,
@@ -39,7 +44,7 @@ function block(css: string, opening: string): string[] {
 }
 
 describe('short names', () => {
-  const css = toTailwind(short(), ['light', 'dark']);
+  const css = toTailwind(short(), setsOf(short()));
 
   it('binds the approved names, one per token', () => {
     const lines = block(css, '@theme inline');
@@ -69,7 +74,7 @@ describe('short names', () => {
 
   it('writes no theme blocks, so it is the same whichever themes were solved', () => {
     expect(css).not.toContain(':root');
-    expect(toTailwind(short(), ['light'])).toBe(css);
+    expect(toTailwind(short(), setsOf(short(), ['light']))).toBe(css);
   });
 
   it('says it needs tokens.css, and repeats no word in a class', () => {
@@ -122,7 +127,7 @@ describe('short names', () => {
 
 describe('shadcn names', () => {
   const config = shadcn();
-  const css = toTailwind(config, ['light', 'dark']);
+  const css = toTailwind(config, setsOf(config));
   const { aliases, theme } = bindingsOf(config);
 
   /** The token a shadcn utility name paints with, in one theme. */
@@ -215,7 +220,7 @@ describe('shadcn names', () => {
   });
 
   it('writes a theme block only for the themes tokens.css holds', () => {
-    const lightOnly = toTailwind(config, ['light']);
+    const lightOnly = toTailwind(config, setsOf(config, ['light']));
     expect(lightOnly).toContain('\n:root {\n');
     expect(lightOnly).not.toContain('\n.dark {\n');
   });
@@ -265,7 +270,8 @@ describe('shadcn names', () => {
   });
 
   it('holds no colour values, and tells the buyer what to delete from globals.css', () => {
-    expect(css).not.toMatch(/oklch\(|#[0-9a-f]{3,8}\b|rgb\(/i);
+    const code = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    expect(code).not.toMatch(/oklch\(|#[0-9a-f]{3,8}\b|rgb\(/i);
     expect(css).toContain(
       'delete the colour variables in its\n * :root and .dark blocks (keep --radius)',
     );
@@ -273,10 +279,43 @@ describe('shadcn names', () => {
   });
 
   it('warns when tokens.css switches on a selector shadcn does not use', () => {
-    const attribute = toTailwind({ ...config, darkSelector: '[data-theme="dark"]' }, ['dark']);
+    const attribute = toTailwind(
+      { ...config, darkSelector: '[data-theme="dark"]' },
+      setsOf(config, ['dark']),
+    );
     expect(attribute).toContain('\n[data-theme="dark"] {\n');
     expect(attribute).toContain("shadcn's dark: variant looks for .dark");
     expect(css).not.toContain('variant looks for');
+  });
+
+  it("says what shadcn's translucent ring reaches on these tokens, and gives the rule", () => {
+    // The default config's page and cards are surface-1 in light; surface-0 and -1 in dark.
+    expect(css).toContain(
+      [
+        " * Focus ring: shadcn's components paint --ring at 50% (ring-ring/50).",
+        ' * On the page and cards, as painted: 2.05:1 in light and 2.34:1 in dark.',
+        ' * Drawn solid: 4.90:1 in light and 5.57:1 in dark. WCAG 1.4.11 needs 3.00:1.',
+      ].join('\n'),
+    );
+    const rule = focusRuleCss(library)
+      .trimEnd()
+      .split('\n')
+      .map((line) => ` *   ${line}`.trimEnd())
+      .join('\n');
+    expect(css).toContain(rule);
+    expect(css).toContain(
+      ' * To draw it solid, add this rule to your main stylesheet (globals.css in a shadcn project),\n * after the theme blocks and outside any @layer, then run oklch-solver check on it:',
+    );
+  });
+
+  it('measures only the themes solved', () => {
+    const lightOnly = toTailwind(config, setsOf(config, ['light']));
+    expect(lightOnly).toContain('as painted: 2.05:1 in light.');
+    expect(lightOnly).not.toContain('in dark');
+  });
+
+  it('gives no ring note with short names', () => {
+    expect(toTailwind(short(), setsOf(short()))).not.toContain('Focus ring');
   });
 
   it('refuses a product whose token shadcn would overwrite', () => {

@@ -20,10 +20,23 @@
  * Every alias is declared in both theme blocks, even where the token is the same: a custom
  * property's `var()` is resolved where it is declared and inherited resolved, so a dark
  * block further down the tree must redeclare it to pick up the dark token.
+ *
+ * With shadcn names, a comment says what the ring reaches as shadcn's components paint it,
+ * translucent (`ring-ring/50`), and drawn solid, on these tokens, and gives the rule that
+ * draws it solid (ADR-0018). The values do not change for it, and the rule is not written
+ * as CSS: it goes in the buyer's own stylesheet, with their consent.
  */
-import type { Mode } from '@polykinesis/oklch-solver';
-import { productTokenNames, semanticTokenNames } from '@polykinesis/oklch-solver';
+import type { Mode, Oklch, TokenSet } from '@polykinesis/oklch-solver';
+import {
+  WCAG,
+  parseEmittedOklch,
+  productTokenNames,
+  semanticTokenNames,
+} from '@polykinesis/oklch-solver';
 import type { CliConfig, ConfigError, ParseResult } from '../config.ts';
+import { focusRuleCss, shadcn } from '../libraries/shadcn.ts';
+import { paintedRatio } from '../painted-solve.ts';
+import { percent, ratio } from '../report.ts';
 
 /** Who claims a name, so a clash can point at the config entry to change. */
 type Owner =
@@ -281,14 +294,17 @@ function aliasClashes(config: CliConfig, aliases: readonly Alias[]): ConfigError
   return errors;
 }
 
-/** The file. `modes` are the themes tokens.css holds; each gets its alias block. */
-export function toTailwind(config: CliConfig, modes: readonly Mode[]): string {
+/** The file. `sets` are the themes tokens.css holds; each gets its alias block. */
+export function toTailwind(config: CliConfig, sets: readonly TokenSet[]): string {
   const result = tailwindBindings(config);
   if (result.kind === 'invalid') {
     throw new Error('toTailwind was given clashing Tailwind names; check tailwindBindings first.');
   }
   const { aliases, theme } = result.value;
+  const modes = sets.map((set) => set.mode);
   const blocks = [header(config)];
+  const ring = aliases.length > 0 ? ringComment(aliases, sets) : undefined;
+  if (ring !== undefined) blocks.push(ring);
   if (aliases.length > 0) {
     for (const mode of MODE_ORDER) {
       if (!modes.includes(mode)) continue;
@@ -310,6 +326,61 @@ export function toTailwind(config: CliConfig, modes: readonly Mode[]): string {
     ].join('\n'),
   );
   return `${blocks.join('\n\n')}\n`;
+}
+
+/** The ring's tightest ratio on page and card in one theme, as painted and drawn solid. */
+interface RingReading {
+  readonly mode: Mode;
+  readonly painted: number;
+  readonly solid: number;
+}
+
+/**
+ * What shadcn's ring reaches on these tokens, and the rule that draws it solid where it falls
+ * short. Undefined when a theme lacks a token it needs, which tailwind.test.ts rules out.
+ */
+function ringComment(aliases: readonly Alias[], sets: readonly TokenSet[]): string | undefined {
+  const { halo } = shadcn;
+  const readings: RingReading[] = [];
+  for (const set of sets) {
+    const colour = (name: string): Oklch | undefined => {
+      const token = aliases.find((alias) => alias.name === name)?.[set.mode];
+      const css = token === undefined ? undefined : set.tokens.get(token)?.css;
+      return css === undefined ? undefined : (parseEmittedOklch(css) ?? undefined);
+    };
+    const ring = colour(shadcn.ring.replace(/^--/, ''));
+    const surfaces = [colour('background'), colour('card')];
+    if (ring === undefined || surfaces.some((surface) => surface === undefined)) return undefined;
+    const at = (alpha: number): number =>
+      Math.min(
+        ...surfaces.flatMap((background) =>
+          background === undefined
+            ? []
+            : [paintedRatio(ring, { background, alpha, required: WCAG.nonText })],
+        ),
+      );
+    readings.push({ mode: set.mode, painted: at(halo.alpha), solid: at(1) });
+  }
+  if (readings.length === 0) return undefined;
+  const list = (pick: (reading: RingReading) => number): string =>
+    readings.map((reading) => `${ratio(pick(reading))} in ${reading.mode}`).join(' and ');
+  const lines = [
+    `Focus ring: shadcn's components paint ${shadcn.ring} at ${percent(halo.alpha)} (${halo.className}).`,
+    `On the page and cards, as painted: ${list((reading) => reading.painted)}.`,
+    `Drawn solid: ${list((reading) => reading.solid)}. WCAG 1.4.11 needs ${ratio(WCAG.nonText)}.`,
+  ];
+  if (readings.some((reading) => reading.painted < WCAG.nonText)) {
+    lines.push(
+      'To draw it solid, add this rule to your main stylesheet (globals.css in a shadcn project),',
+      'after the theme blocks and outside any @layer, then run oklch-solver check on it:',
+      '',
+      ...focusRuleCss(shadcn)
+        .trimEnd()
+        .split('\n')
+        .map((line) => `  ${line}`),
+    );
+  }
+  return ['/*', ...lines.map((line) => ` * ${line}`.trimEnd()), ' */'].join('\n');
 }
 
 function header(config: CliConfig): string {
