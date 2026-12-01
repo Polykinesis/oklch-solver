@@ -12,6 +12,13 @@ import { parseConfig } from '../config.ts';
 import type { PairsFile } from '../pairs.ts';
 import { parsePairs } from '../pairs.ts';
 
+/**
+ * Every command, in the order usage errors list them. Here rather than in `cli.ts` so that
+ * `help.ts` can key its pages by command without importing the entry point.
+ */
+export const COMMANDS = ['init', 'solve', 'audit', 'pairs', 'check', 'fit', 'help'] as const;
+export type Command = (typeof COMMANDS)[number];
+
 export type CommandOutcome =
   /** Everything checked holds. Exit 0. */
   | { readonly kind: 'pass'; readonly output: string }

@@ -18,10 +18,11 @@ import { auditCommand } from './commands/audit.ts';
 import { checkCommand } from './commands/check.ts';
 import { fixCommand } from './commands/fix.ts';
 import { DEFAULT_RATIO, fitCommand } from './commands/fit.ts';
+import { helpCommand, isTopic } from './commands/help.ts';
 import { DEFAULT_CONFIG_PATH, init } from './commands/init.ts';
 import { pairsCommand } from './commands/pairs.ts';
-import type { CommandOutcome } from './commands/shared.ts';
-import { errorCode, packageVersion } from './commands/shared.ts';
+import type { Command, CommandOutcome } from './commands/shared.ts';
+import { COMMANDS, errorCode, packageVersion } from './commands/shared.ts';
 import type { Format } from './commands/solve.ts';
 import { solveCommand } from './commands/solve.ts';
 
@@ -75,24 +76,26 @@ Usage:
       --ratio <n>                          Ratio to clear (default ${String(DEFAULT_RATIO)}).
       --mode light|dark                    light goes darker, dark goes lighter
                                            (default: whichever side it is already on).
+  oklch-solver help [command]              A command's full page: what it reads, how to read
+                                           its report, a worked example. With no command,
+                                           lists the pages.
 
   --key <key>                              Any command: unlocks the paid features. The paid
-                                           oklch-solver skill supplies it. init, audit,
+                                           oklch-solver skill supplies it. init, help, audit,
                                            check and a free solve ignore it; fit checks any
                                            key it is given, since a key asks for the fit. A
                                            key covers every CLI released on or before its
                                            date.
   --json                                   Any command: machine-readable output on stdout.
-  --help, --version
+  --help                                   This overview. After a command, that command's
+                                           full page, as help <command> prints it.
+  --version
 
 Quote hex colours: '#2563eb'. Unquoted, the shell reads # as the start of a comment.
 
 Exit codes: 0 all constraints hold, 1 a constraint is unmet, 2 invalid input, 3 internal error,
 4 a paid feature without a valid key.
 `;
-
-const COMMANDS = ['init', 'solve', 'audit', 'pairs', 'check', 'fit'] as const;
-type Command = (typeof COMMANDS)[number];
 
 const OPTIONS = {
   json: { type: 'boolean' },
@@ -118,6 +121,7 @@ const ALLOWED: Readonly<Record<Command, readonly string[]>> = {
   pairs: ['json', 'key', 'out'],
   check: ['json', 'key', 'fix', 'out'],
   fit: ['json', 'key', 'against', 'ratio', 'mode'],
+  help: ['json', 'key'],
 };
 
 const QUOTE_HINT = "Quote hex colours: '#2563eb'. Unquoted, the shell reads # as a comment.";
@@ -196,7 +200,14 @@ async function dispatch(argv: readonly string[], context: KeyContext): Promise<C
   if (values.version === true) {
     return { code: 0, stdout: `${await packageVersion()}\n`, stderr: '' };
   }
-  if (values.help === true) return { code: 0, stdout: HELP, stderr: '' };
+  if (values.help === true) {
+    // As `git commit --help` does: after a command with a page, that page, whatever else the
+    // line holds. Otherwise the overview.
+    if (name !== undefined && isTopic(name)) {
+      return toResult(await helpCommand({ topic: name, json }), json);
+    }
+    return { code: 0, stdout: HELP, stderr: '' };
+  }
   if (name === undefined) return { code: 2, stdout: '', stderr: HELP };
 
   if (!isCommand(name)) {
@@ -337,6 +348,11 @@ async function runCommand(
         unlocked: values.key !== undefined,
         json,
       });
+    }
+    case 'help': {
+      const extra = tooMany(args, 1, '[command]');
+      if (extra !== undefined) return extra;
+      return helpCommand({ topic: args[0], json });
     }
   }
 }

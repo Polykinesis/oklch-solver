@@ -43,9 +43,11 @@ oklch-solver check <file.css> <pairs.json> [--fix [--out <path>]]
                                            writes a repaired copy.
 oklch-solver fit <colour> --against <colour> [--ratio n] [--mode light|dark]
                                            Move one colour's lightness until it clears a ratio.
+oklch-solver help [command]                A command's full page. With no command, the list.
 --key <key>                                Any command: unlocks the paid features.
 --json                                     Any command: one JSON object on stdout.
---help, --version
+--help                                     The overview; after a command, its full page.
+--version
 ```
 
 ```text
@@ -336,6 +338,17 @@ Chroma fitted from 0.2576 to 0.0048 to stay inside sRGB.
 
 The "Chroma fitted" line appears whenever the result holds less chroma than the input, which
 is what happens to a saturated colour pushed towards white or black.
+
+### `help [command]`
+
+Prints a command's full page: what it reads, its options, how to read its report, and a worked
+example whose output the test suite checks against the CLI. `oklch-solver <command> --help`
+prints the same page, as `git commit --help` does; `oklch-solver --help` stays the short
+overview. With no command, `help` lists the pages. The pages ship in the package (`guides/`), so
+they always describe the version that prints them, and the skills read them instead of carrying
+their own copies. Free; `--key` is accepted and ignored. `--json` gives
+`{ "ok": true, "topic", "text" }`, or `{ "ok": true, "topics": [{ "name", "summary" }] }` for
+the list.
 
 ## Exit codes
 

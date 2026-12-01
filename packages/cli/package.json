@@ -30,6 +30,7 @@
   },
   "files": [
     "dist",
+    "guides",
     "schema"
   ],
   "publishConfig": {

@@ -18,8 +18,8 @@
  *       date, and has PAID_KEY_EXPIRES as its exp
  *
  * The library and the CLI release in lockstep, the plugin manifest carries the same
- * version, and every skill and README pins the CLI by that exact version, because a skill
- * that pins a version nobody published fails on first use.
+ * version, and every skill, README and help page that pins the CLI pins that exact version,
+ * because a skill that pins a version nobody published fails on first use.
  *
  * Text edits rather than JSON round-trips, so formatting and key order never churn.
  */
@@ -62,15 +62,21 @@ const USAGE = [
   '',
 ].join('\n');
 
-/** Every file in this repository that pins the CLI by version. */
+/**
+ * Every file in this repository whose CLI pins `set` rewrites and `check` compares. The help
+ * pages ship inside the CLI, so most name no version; those that link a schema pin it.
+ */
 async function pinnedFiles(): Promise<string[]> {
-  const dir = 'skills/oklch-solver-lite';
-  const references = await readdir(new URL(`${dir}/references/`, root));
+  const guides = 'packages/cli/guides';
+  const pages = await readdir(new URL(`${guides}/`, root));
   return [
     'README.md',
     'packages/cli/README.md',
-    `${dir}/SKILL.md`,
-    ...references.filter((f) => f.endsWith('.md')).map((f) => `${dir}/references/${f}`),
+    'skills/oklch-solver-lite/SKILL.md',
+    ...pages
+      .filter((f) => f.endsWith('.md'))
+      .toSorted()
+      .map((f) => `${guides}/${f}`),
   ];
 }
 

@@ -117,6 +117,101 @@ describe('help and version', () => {
   });
 });
 
+/** The help pages, one per command but `help` itself, in the order `help` lists them. */
+const PAGES = ['init', 'solve', 'audit', 'pairs', 'check', 'fit'] as const;
+
+/** A help page's source, as the package ships it. */
+const page = (topic: string) => readFile(new URL(`../guides/${topic}.md`, import.meta.url), 'utf8');
+
+/** A skill names at least one help page, only pages that exist, and no references/ file. */
+function expectHelpPointers(skill: string): void {
+  const named = [...skill.matchAll(/oklch-solver help ([a-z][a-z-]*)/g)].map((m) => m[1]);
+  expect(named.length).toBeGreaterThan(0);
+  for (const name of named) expect(PAGES).toContain(name);
+  expect(skill).not.toContain('references/');
+}
+
+describe('help pages', () => {
+  // The skills reach buyers as one SKILL.md each, so their reference text ships in the CLI and
+  // is printed on demand, versioned with the commands it describes.
+  it('ships exactly one page per command', async () => {
+    const files = await readdir(new URL('../guides/', import.meta.url));
+    expect(files.toSorted()).toEqual(PAGES.map((name) => `${name}.md`).toSorted());
+  });
+
+  it('lists every page with a summary, exit 0', async () => {
+    const result = await run(['help']);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe('');
+    for (const name of PAGES) expect(result.stdout).toMatch(new RegExp(`^  ${name} +\\S`, 'm'));
+  });
+
+  it('lists the pages as JSON, in order', async () => {
+    const List = z.object({
+      ok: z.literal(true),
+      topics: z.array(z.object({ name: z.string(), summary: z.string().min(1) })),
+    });
+    const listed = List.parse(jsonOf((await run(['help', '--json'])).stdout));
+    expect(listed.topics.map((topic) => topic.name)).toEqual([...PAGES]);
+  });
+
+  it.each(PAGES)('prints the %s page exactly, by help and by --help', async (name) => {
+    const text = await page(name);
+    expect(await run(['help', name])).toEqual({ code: 0, stdout: text, stderr: '' });
+    expect(await run([name, '--help'])).toEqual({ code: 0, stdout: text, stderr: '' });
+    expect(await run([name, '-h'])).toEqual({ code: 0, stdout: text, stderr: '' });
+  });
+
+  it('prints a page as JSON', async () => {
+    expect(jsonOf((await run(['help', 'check', '--json'])).stdout)).toEqual({
+      ok: true,
+      topic: 'check',
+      text: await page('check'),
+    });
+  });
+
+  it('gives the page for --help whatever else the command line holds', async () => {
+    const result = await run(['check', 'app/globals.css', 'pairs.json', '--fix', '--help']);
+    expect(result).toEqual({ code: 0, stdout: await page('check'), stderr: '' });
+  });
+
+  it('gives the overview for --help with no page to show', async () => {
+    expectResult(await run(['help', '--help']), 0, 'stdout', 'Exit codes');
+    expectResult(await run(['--help']), 0, 'stdout', 'oklch-solver help [command]');
+  });
+
+  it('exits 2 for a topic that is not a page, path-like or not, naming the pages', async () => {
+    for (const topic of ['nope', 'help', 'CHECK', 'check.md', '../package', '../../package.json']) {
+      const result = await run(['help', topic]);
+      expectResult(result, 2, 'stderr', JSON.stringify(topic));
+      expect(result.stderr).toContain(PAGES.join(', '));
+      expect(result.stdout).toBe('');
+    }
+    const json = jsonOf((await run(['help', 'nope', '--json'])).stdout);
+    expect(json['ok']).toBe(false);
+  });
+
+  it('exits 2 for a second topic or an option help does not take', async () => {
+    expect((await run(['help', 'check', 'solve'])).code).toBe(2);
+    expectResult(await run(['help', 'check', '--out', 'x']), 2, 'stderr', '--out');
+  });
+
+  it('accepts and ignores a key, valid or not, since the paid skill passes it everywhere', async () => {
+    const text = await page('check');
+    expect(await paid(['help', 'check'])).toEqual({ code: 0, stdout: text, stderr: '' });
+    expect((await run(['help', 'check', '--key', 'not-a-key'])).stdout).toBe(text);
+  });
+
+  it('never spells out the npx command, which the lite and paid skills run differently', async () => {
+    for (const name of PAGES) expect(await page(name)).not.toContain('npx ');
+  });
+
+  it("is what the lite skill points at, rather than references/ files it can't ship", async () => {
+    const skill = new URL('../../../skills/oklch-solver-lite/SKILL.md', import.meta.url);
+    expectHelpPointers(await readFile(skill, 'utf8'));
+  });
+});
+
 describe('init', () => {
   it('writes the default config with a version-pinned $schema, and never overwrites', async () => {
     const path = at('c.json');
@@ -745,28 +840,32 @@ function fenced(markdown: string, info: string, index = 0): string {
   return `${block.body.join('\n')}\n`;
 }
 
-describe("the lite skill's worked example", () => {
-  // skills/oklch-solver-lite/references/example-solve.md quotes the CLI's output. If the
-  // CLI changes, the example must change with it, or the skill teaches a lie. The lite
-  // skill's Agensi listing quotes the same report.
-  const example = new URL(
-    '../../../skills/oklch-solver-lite/references/example-solve.md',
-    import.meta.url,
-  );
-
-  it('prints exactly the report the example shows', async () => {
-    const markdown = await readFile(example, 'utf8');
-    // Block 0 is the `fit` excerpt; block 1 is the config.
-    const config = await writeConfig('oklch-solver.json', JSON.parse(fenced(markdown, 'json', 1)));
+describe("the solve page's worked example", () => {
+  // guides/solve.md quotes the CLI's output. If the CLI changes, the page must change with it,
+  // or both skills teach a lie. The lite skill's Agensi listing quotes the same report.
+  it('prints exactly the report the page shows', async () => {
+    const markdown = await page('solve');
+    const config = await writeConfig(
+      'oklch-solver.json',
+      JSON.parse(fenced(markdown, 'json example-config')),
+    );
     const out = at('tokens');
-    const result = await run(['solve', config, '--mode', 'light', '--format', 'css', '--out', out]);
+    const result = await run(['solve', config, '--out', out]);
     expect(result.code).toBe(0);
-    expect(result.stdout.replaceAll(out, 'tokens')).toBe(fenced(markdown, '', 0));
+    expect(result.stdout.replaceAll(out, 'tokens')).toBe(fenced(markdown, 'text example-solve'));
+  });
+
+  it('shows the config init --brand writes', async () => {
+    const markdown = await page('solve');
+    const path = at('oklch-solver.json');
+    expect((await run(['init', path, '--brand', 'app=#2563eb'])).code).toBe(0);
+    const written: unknown = JSON.parse(await readFile(path, 'utf8'));
+    expect(written).toEqual(JSON.parse(fenced(markdown, 'json example-config')));
   });
 
   it('quotes the fit reading it takes the hue and chroma from', async () => {
-    const markdown = await readFile(example, 'utf8');
-    const quoted = fenced(markdown, 'json', 0)
+    const markdown = await page('solve');
+    const quoted = fenced(markdown, 'json example-fit')
       .trim()
       .replace(/^"before": /, '');
     const result = await run(['fit', '#2563eb', '--against', '#ffffff', '--json']);
@@ -774,24 +873,30 @@ describe("the lite skill's worked example", () => {
   });
 });
 
-describe("the lite skill's check example", () => {
-  // skills/oklch-solver-lite/references/example-check.md quotes check's output for the
-  // stylesheet and pairs file it shows. If either the CLI or the example changes alone, this
-  // fails, so the skill cannot teach an agent a report the CLI does not print.
-  const example = new URL(
-    '../../../skills/oklch-solver-lite/references/example-check.md',
-    import.meta.url,
-  );
+describe("the fit page's reading", () => {
+  it('prints exactly the JSON the page shows, exit 1', async () => {
+    const result = await run(['fit', '#60a5fa', '--against', '#ffffff', '--json']);
+    expect(result.code).toBe(1);
+    const shown = jsonOf(fenced(await page('fit'), 'json example-read'), approx);
+    expect(jsonOf(result.stdout, approx)).toEqual(shown);
+  });
+});
 
-  it('prints exactly the report the example shows', async () => {
-    const markdown = await readFile(example, 'utf8');
+describe("the check page's worked example", () => {
+  // guides/check.md quotes check's output for the stylesheet and pairs file it shows. If either
+  // the CLI or the page changes alone, this fails, so neither skill can teach an agent a report
+  // the CLI does not print.
+  it('prints exactly the report the page shows', async () => {
+    const markdown = await page('check');
     await mkdir(at('app'), { recursive: true });
     const css = at('app/globals.css');
-    await writeFile(css, fenced(markdown, 'css'));
-    await writeFile(at('pairs.json'), fenced(markdown, 'json'));
+    await writeFile(css, fenced(markdown, 'css example-check'));
+    await writeFile(at('pairs.json'), fenced(markdown, 'json example-pairs'));
     const result = await run(['check', css, at('pairs.json')]);
     expect(result.code).toBe(1);
-    expect(result.stdout.replaceAll(css, 'app/globals.css')).toBe(fenced(markdown, ''));
+    expect(result.stdout.replaceAll(css, 'app/globals.css')).toBe(
+      fenced(markdown, 'text example-check'),
+    );
   });
 });
 
@@ -824,6 +929,10 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
     const changes = jsonOf(fenced(markdown, 'json example-config'));
     return writeConfig('oklch-solver.json', { ...defaultConfig, ...changes, ...extra });
   }
+
+  it('points at help pages that exist, and at no references/ file', async () => {
+    expectHelpPointers(await readFile(skill, 'utf8'));
+  });
 
   it('Workflow 1: reads the brand colour, then solves both themes', async () => {
     const markdown = await readFile(skill, 'utf8');
@@ -883,16 +992,13 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
   });
 
   it('Workflow 5: checks a shadcn theme, then repairs it into a copy', async () => {
-    // The stylesheet is the lite skill's check example, which is public; the pairs are the
-    // paid skill's own.
+    // The stylesheet is the check page's example, which is public; the pairs are the paid
+    // skill's own.
     const markdown = await readFile(skill, 'utf8');
-    const lite = await readFile(
-      new URL('../../../skills/oklch-solver-lite/references/example-check.md', import.meta.url),
-      'utf8',
-    );
+    const stylesheet = fenced(await page('check'), 'css example-check');
     await mkdir(at('app'), { recursive: true });
     const css = at('app/globals.css');
-    await writeFile(css, fenced(lite, 'css'));
+    await writeFile(css, stylesheet);
     await writeFile(at('pairs.json'), fenced(markdown, 'json example-pairs'));
     const path = (text: string) => text.replaceAll(at('app/'), 'app/');
 
@@ -903,7 +1009,7 @@ describe.skipIf(paidSkill === undefined)("the paid skill's worked examples", () 
     const fixed = await paid(['check', css, at('pairs.json'), '--fix']);
     expect(fixed.code).toBe(0);
     expectExcerpt(path(fixed.stdout), fenced(markdown, 'text example-fix'));
-    expect(await readFile(css, 'utf8')).toBe(fenced(lite, 'css'));
+    expect(await readFile(css, 'utf8')).toBe(stylesheet);
   });
 
   it('Workflow 4: a too-light dark page fails only dark, and nothing is written', async () => {
