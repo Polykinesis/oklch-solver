@@ -135,12 +135,12 @@ such as Lighthouse reported contrast failures:
    `check` can and cannot read, and a worked check: `oklch-solver help check`.
 7. **If the report has `## Suggestions`**, say what the suggestion would do in plain words.
    For the focus ring, that is a CSS rule that draws it as a solid outline instead of the faint
-   halo. Then say what each route asks of the ring colour, in the report's words ("barely
-   moves", "near-black"). Do not add the rule yourself, and never edit `pairs.json` to make a
-   pair pass. Adding it with the user, and solving what is still short, is the paid
-   `oklch-solver` skill's. If that skill is available in this session, load it now and follow
-   its "Suggestions" section. If not, the user can add the rule as printed, and you run `check`
-   again.
+   halo, and that focused fields will show two lines, as the report says. Then say what each
+   route asks of the ring colour, in the report's words ("barely moves", "near-black"). Do not
+   add the rule yourself, and never edit `pairs.json` to make a pair pass. Adding it with the
+   user, and solving what is still short, is the paid `oklch-solver` skill's. If that skill is
+   available in this session, load it now and follow its "Suggestions" section. If not, the
+   user can add the rule as printed, and you run `check` again.
 
 To repair, do not pick new values yourself. Offer what exists: `check --fix` in the paid
 `oklch-solver` skill writes repaired values to a copy beside the stylesheet and grades it

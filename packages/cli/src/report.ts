@@ -547,6 +547,19 @@ function focusNotes(graded: Graded): string[] {
       );
     }
   }
+  // An offset keeps the outline off the control's fill, which a solved palette makes the same
+  // colour as the ring. The price is two lines on controls shadcn borders in the ring: said
+  // here so nobody takes it for a fault (owner, 2026-12-02).
+  const clear = found.filter((rule) => !rule.flush);
+  if (clear.length > 0) {
+    const offsets = new Set(clear.map((rule) => rule.offset));
+    const [only] = offsets;
+    const gap = offsets.size === 1 && only !== undefined ? `${only} from` : 'clear of';
+    const draws = clear.length === 1 ? 'draws its outline' : 'draw their outlines';
+    notes.push(
+      `${ruleAt(clear.map((rule) => rule.line))} ${draws} ${gap} the control, so controls shadcn borders in ${ring} on focus show two lines, border then outline. That is expected; with no offset, check also grades ${ring} on the control's fill.`,
+    );
+  }
   if (coverage.flush && rings.some((entry) => entry.pair.background === fill)) {
     const flush = ruleAt(found.filter((rule) => rule.flush).map((rule) => rule.line));
     notes.push(
@@ -652,6 +665,8 @@ function suggestionMarkdown(suggestion: Suggestion): string {
     ),
     '',
     suggestion.verify,
+    '',
+    `On focus, shadcn also draws the border of fields, input groups and bordered buttons in ${property} (${shadcn.border}). With this rule, those controls show two lines: their border, then this outline 2px outside it. The gap keeps the outline off the control's own fill, where it can vanish: a solved palette's ${property} is its ${shadcn.fill}. To change the look, change the outline's width or style, or ${property} itself, then run check again.`,
   ].join('\n');
 }
 

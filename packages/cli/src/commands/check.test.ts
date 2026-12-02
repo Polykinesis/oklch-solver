@@ -277,8 +277,24 @@ describe('painted pairs and the focus rule', () => {
     expect(ratios(graded, 0)).toEqual(['2.59:1', '2.59:1', '2.59:1', '2.59:1']);
     expect(ratios(graded, 1)).toEqual(['4.18:1', '3.78:1', '4.18:1', '3.78:1']);
     expect(graded.pairs.map((entry) => entry.alpha)).toEqual(Array(8).fill(1));
-    expect(buildCheckReport(graded).notes).toContain(
+    const { notes } = buildCheckReport(graded);
+    expect(notes).toContain(
       `The focus rule at line ${String(NEXT_LINE)} draws --ring as a solid outline on every control, so pairs on --ring with an alpha are graded solid.`,
+    );
+    expect(notes).toContain(
+      `The focus rule at line ${String(NEXT_LINE)} draws its outline 2px from the control, so controls shadcn borders in --ring on focus show two lines, border then outline. That is expected; with no offset, check also grades --ring on the control's fill.`,
+    );
+  });
+
+  it('says two lines for every rule drawn clear of the control, with one offset or several', () => {
+    const fields = `:is(input, textarea):focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+  --tw-ring-shadow: 0 0 #0000;
+}`;
+    const notes = buildCheckReport(grade(`${SHADCN}\n${SNIPPET}\n${fields}`, RING_PAIRS)).notes;
+    expect(notes).toContain(
+      `The focus rules at lines ${String(NEXT_LINE)} and ${String(NEXT_LINE + 6)} draw their outlines clear of the control, so controls shadcn borders in --ring on focus show two lines, border then outline. That is expected; with no offset, check also grades --ring on the control's fill.`,
     );
   });
 
@@ -347,9 +363,12 @@ describe('painted pairs and the focus rule', () => {
       [0, 'Focus ring, drawn flush, on --primary', 3],
       [1, 'Focus ring, drawn flush, on --primary', 3],
     ]);
-    expect(buildCheckReport(graded).notes).toContain(
+    const { notes } = buildCheckReport(graded);
+    expect(notes).toContain(
       `The focus rule at line ${String(NEXT_LINE)} has no outline-offset above 0, so the outline meets the control's own fill. check also grades --ring on --primary.`,
     );
+    // Flush, the outline sits on the border: one line, so no two-lines note.
+    expect(notes.filter((note) => note.includes('two lines'))).toEqual([]);
     const declared = grade(`${SHADCN}\n${flush}`, {
       ...RING_PAIRS,
       pairs: [
@@ -417,6 +436,8 @@ describe('painted pairs and the focus rule', () => {
         '| dark | 1.86:1 | 3.78:1 | no change, 3.78:1 | visibly lighter, 3.10:1 |',
         '',
         'Run check again: it finds the rule and grades the ring solid. A value still short is then a value change.',
+        '',
+        "On focus, shadcn also draws the border of fields, input groups and bordered buttons in --ring (border-ring). With this rule, those controls show two lines: their border, then this outline 2px outside it. The gap keeps the outline off the control's own fill, where it can vanish: a solved palette's --ring is its --primary. To change the look, change the outline's width or style, or --ring itself, then run check again.",
       ].join('\n'),
     );
     expect(markdown.indexOf('## Suggestions')).toBeLessThan(markdown.indexOf('## Notes'));

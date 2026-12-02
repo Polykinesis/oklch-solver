@@ -56,6 +56,11 @@ expected; `3` a bug in the CLI; `4` `--fix` without a valid key.
   A rule with no `outline-offset` above 0 touches the control, so `--ring` is also graded on
   `--primary`. The pairs file never makes a pair solid; only the stylesheet does.
 
+  With an offset, as in the suggested rule, a control whose border shadcn turns `--ring` on
+  focus (fields, input groups, bordered buttons) shows two lines: its border, then the outline.
+  A note says so. That is expected: the gap keeps the ring off the control's own fill, and a
+  solved palette's `--ring` is its `--primary`, so a flush ring can vanish on a primary button.
+
 ## Reading the report
 
 A section per theme:
@@ -287,6 +292,8 @@ A class paints --ring translucent, and the focus ring fails where it does. This 
 | dark | 1.86:1 | 3.78:1 | no change, 3.78:1 | visibly lighter, 3.10:1 |
 
 Run check again: it finds the rule and grades the ring solid. A value still short is then a value change.
+
+On focus, shadcn also draws the border of fields, input groups and bordered buttons in --ring (border-ring). With this rule, those controls show two lines: their border, then this outline 2px outside it. The gap keeps the outline off the control's own fill, where it can vanish: a solved palette's --ring is its --primary. To change the look, change the outline's width or style, or --ring itself, then run check again.
 
 ## Notes
 
