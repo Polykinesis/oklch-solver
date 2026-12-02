@@ -4,7 +4,7 @@
  * `fit` is checked against culori's WCAG contrast as an outside oracle: a third
  * implementation, sharing no code with either the solver or the audit.
  *
- * Paid features run against a throwaway keypair made per run and a fixed release date, never
+ * Paid features run against a throwaway keypair made per run, never
  * the real public key.
  */
 import { generateKeyPairSync } from 'node:crypto';
@@ -32,13 +32,13 @@ afterEach(async () => {
 const at = (name: string) => join(dir, name);
 
 const keys = generateKeyPairSync('ed25519');
-const CONTEXT: KeyContext = {
-  publicKey: keys.publicKey.export({ format: 'jwk' }).x,
-  released: '2027-01-15',
-};
-const KEY = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-02-28' }, keys.privateKey);
-/** Signed by us, but for releases up to the day before this CLI's. */
-const OUTDATED = signKey({ v: 1, product: KEY_PRODUCT, exp: '2027-01-14' }, keys.privateKey);
+const CONTEXT: KeyContext = { publicKey: keys.publicKey.export({ format: 'jwk' }).x };
+const KEY = signKey({ v: 1, product: KEY_PRODUCT }, keys.privateKey);
+/** Well formed, but signed by another keypair, as a key from before a rotation would be. */
+const OTHER_KEYPAIR = signKey(
+  { v: 1, product: KEY_PRODUCT },
+  generateKeyPairSync('ed25519').privateKey,
+);
 
 /** A run with the paid key. */
 const paid = (args: readonly string[]) => run([...args, '--key', KEY], CONTEXT);
@@ -413,8 +413,8 @@ describe('init', () => {
     );
   });
 
-  it('gives an outdated key the free command rather than refusing', async () => {
-    const result = await run(['init', at('c.json'), '--detect', '--key', OUTDATED], CONTEXT);
+  it('gives a refused key the free command rather than refusing', async () => {
+    const result = await run(['init', at('c.json'), '--detect', '--key', OTHER_KEYPAIR], CONTEXT);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain('--out tokens\n');
     expect(result.stdout).not.toContain('--key');
@@ -613,7 +613,7 @@ describe('check', () => {
     const files = await inputs();
     const result = await free(['check', files.css, files.pairs]);
     expectResult(result, 1, 'stdout', '| Link | --link #2f7cf6 | --bg #f6f8fa | 4.50:1 | 3.69:1 |');
-    const keyed = await run(['check', files.css, files.pairs, '--key', OUTDATED], CONTEXT);
+    const keyed = await run(['check', files.css, files.pairs, '--key', OTHER_KEYPAIR], CONTEXT);
     expect(keyed.code).toBe(1);
   });
 
@@ -1212,16 +1212,11 @@ describe('the key', () => {
     expectResult(result, 4, 'stderr', '--format: got "tailwind,dtcg" without --key');
   });
 
-  it('says why a key is refused: outdated, naming both dates, or not ours', async () => {
+  it('says why a key is refused: another keypair, or altered', async () => {
     const config = await writeConfig('c.json', defaultConfig);
-    const outdated = await run(['solve', config, '--mode', 'both', '--key', OUTDATED], CONTEXT);
-    expectResult(
-      outdated,
-      4,
-      'stderr',
-      'a key for CLI releases through 2027-01-14, but this CLI was released 2027-01-15',
-    );
-    expect(outdated.stderr).toContain('Use the CLI version the paid skill pins');
+    const rotated = await run(['solve', config, '--mode', 'both', '--key', OTHER_KEYPAIR], CONTEXT);
+    expectResult(rotated, 4, 'stderr', 'not signed by Polykinesis');
+    expect(rotated.stderr).toContain('Reload the paid oklch-solver skill');
     const forged = await run(['solve', config, '--mode', 'both', '--key', `${KEY}x`], CONTEXT);
     expectResult(forged, 4, 'stderr', 'not signed by Polykinesis');
   });
@@ -1242,9 +1237,9 @@ describe('the key', () => {
     expect(jsonOf(result.stdout)).toMatchObject({ ok: false });
   });
 
-  it('accepts and ignores a key, even an outdated one, where nothing paid is asked', async () => {
+  it('accepts and ignores a key, even a refused one, where nothing paid is asked', async () => {
     const config = await writeConfig('c.json', defaultConfig);
-    expect((await run(['solve', config, '--key', OUTDATED], CONTEXT)).code).toBe(0);
+    expect((await run(['solve', config, '--key', OTHER_KEYPAIR], CONTEXT)).code).toBe(0);
     expect((await paid(['init', at('new.json')])).code).toBe(0);
     await paid(['solve', config, '--mode', 'both', '--out', at('out')]);
     // audit grades both themes for anyone: a buyer's file can be checked without a key.
@@ -1323,14 +1318,17 @@ describe('the key', () => {
       await paid(['fit', '#60a5fa', '--against', '#ffffff']),
       await paid(['fit', '#60a5fa', '--against', '#ffffff', '--json']),
       await paid(['init', at('new.json')]),
-      await run(['solve', config, '--mode', 'both', '--key', OUTDATED], CONTEXT),
-      await run(['fit', '#60a5fa', '--against', '#ffffff', '--key', OUTDATED, '--json'], CONTEXT),
+      await run(['solve', config, '--mode', 'both', '--key', OTHER_KEYPAIR], CONTEXT),
+      await run(
+        ['fit', '#60a5fa', '--against', '#ffffff', '--key', OTHER_KEYPAIR, '--json'],
+        CONTEXT,
+      ),
     ];
     const written = await filesUnder(dir);
     expect(written.length).toBeGreaterThan(3);
     for (const text of [...runs.flatMap((r) => [r.stdout, r.stderr]), ...written]) {
       expect(text).not.toContain(signatureOf(KEY));
-      expect(text).not.toContain(signatureOf(OUTDATED));
+      expect(text).not.toContain(signatureOf(OTHER_KEYPAIR));
     }
   });
 
@@ -1361,9 +1359,9 @@ describe('the key', () => {
 
   it('refuses fit with a bad key rather than falling back to reading', async () => {
     const result = await run(
-      ['fit', '#2f7cf6', '--against', '#ffffff', '--key', OUTDATED],
+      ['fit', '#2f7cf6', '--against', '#ffffff', '--key', OTHER_KEYPAIR],
       CONTEXT,
     );
-    expectResult(result, 4, 'stderr', 'releases through 2027-01-14');
+    expectResult(result, 4, 'stderr', 'not signed by Polykinesis');
   });
 });

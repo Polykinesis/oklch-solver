@@ -409,7 +409,7 @@ the list.
 | `1` | The input was valid and at least one constraint does not hold. | A `solve` with an Unmet or Clamped token (nothing written), an `audit` or `check` with failures, an `audit --stylesheet` with a wiring problem, a `check --fix` with a conflict (nothing written), a `clamped` fit. |
 | `2` | The input could not be used. | Bad config or pairs file, unknown option, missing argument, unreadable file, `--out` on an existing file, `init` or `pairs` on an existing path, a bad `--brand`, a stylesheet `pairs` can draft nothing from, custom properties outside the two blocks `audit` reads, a `check` theme that matches no block. Each error prints `path`, what was got, what was expected, and often a hint. |
 | `3` | A bug in this tool. | Any uncaught error. Exists so a crash is never mistaken for exit 1. Please report it. |
-| `4` | A paid feature was asked for without a valid key. | `solve --mode dark` or `both`, `--format tailwind` or `dtcg`, `check --fix`, or `fit --key` with a key that is malformed, not signed by Polykinesis, for another product, of a newer version, or outdated: its date is before this CLI's release date. A key covers every CLI released on or before its date. |
+| `4` | A paid feature was asked for without a valid key. | `solve --mode dark` or `both`, `--format tailwind` or `dtcg`, `check --fix`, or `fit --key` with a key that is malformed, not signed by Polykinesis, for another product, or of a newer version. |
 
 Exit 2 and 4 errors go to stderr, one per line, unless `--json` is set, in which case they are
 the JSON object on stdout:
@@ -478,9 +478,9 @@ paid `oklch-solver` skill supplies it; every command accepts it and ignores it w
 paid is asked for, so the skill can always pass it.
 
 The key is signed by Polykinesis and checked offline against a public key in this package: no
-network, no account, no environment variable. A key covers every CLI release dated on or
-before its date, so an installed version keeps working; a later release comes with a new key
-in an update of the paid skill. A refusal says why and exits 4:
+network, no account, no environment variable, no clock. An installed version keeps working
+with the key it shipped with; if a release ever changes the key, it comes in an update of the
+paid skill. A refusal says why and exits 4:
 
 ```text
 error: --mode: got "dark" without --key, expected a key from the paid oklch-solver skill

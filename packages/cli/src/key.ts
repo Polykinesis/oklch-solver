@@ -2,17 +2,16 @@
  * The key that unlocks the paid commands.
  *
  * A key is `<payload>.<signature>`, both base64url. The payload is JSON,
- * `{ "v": 1, "product": "oklch-solver", "exp": "YYYY-MM-DD" }`, and the Ed25519 signature
- * covers the payload's base64url text. The CLI holds only the public key and checks
- * offline: no network, no environment, no file.
+ * `{ "v": 1, "product": "oklch-solver" }`, and the Ed25519 signature covers the payload's
+ * base64url text. The CLI holds only the public key and checks offline: no network, no
+ * environment, no file, no clock.
  *
- * A key covers every CLI released on or before its `exp`. The CLI compares that with its
- * own release date (release.ts) and never reads the clock, so a version that worked for a
- * buyer keeps working, whatever the date and whatever happens to the listing.
+ * A key works with every CLI that carries the public key it was signed against. To shut a
+ * leaked key out of later releases, release a CLI with a new keypair; a version that worked
+ * for a buyer keeps working, whatever happens to the listing.
  */
 import type { KeyObject } from 'node:crypto';
 import { createPublicKey, sign, verify } from 'node:crypto';
-import { RELEASED } from './release.ts';
 
 export const KEY_PRODUCT = 'oklch-solver';
 export const KEY_VERSION = 1;
@@ -29,34 +28,25 @@ export const PUBLIC_KEY: string | undefined = 'UyYmXCK72VzhvgZSIuGxTErdWqO-HPwIg
 export interface KeyPayload {
   readonly v: number;
   readonly product: string;
-  /** The last CLI release date the key covers, UTC. */
-  readonly exp: string;
 }
 
-/**
- * What `run` needs to check a key. Injected so tests use a throwaway keypair and their own
- * release date. `released` is a `YYYY-MM-DD` date, UTC.
- */
+/** What `run` needs to check a key. Injected so tests use a throwaway keypair. */
 export interface KeyContext {
   readonly publicKey: string | undefined;
-  readonly released: string;
 }
 
-export const DEFAULT_KEY_CONTEXT: KeyContext = { publicKey: PUBLIC_KEY, released: RELEASED };
+export const DEFAULT_KEY_CONTEXT: KeyContext = { publicKey: PUBLIC_KEY };
 
 export type KeyCheck =
-  | { readonly kind: 'valid'; readonly exp: string }
+  | { readonly kind: 'valid' }
   | { readonly kind: 'missing' }
   | { readonly kind: 'malformed' }
   | { readonly kind: 'bad-signature' }
   | { readonly kind: 'unknown-version'; readonly version: string }
   | { readonly kind: 'wrong-product'; readonly product: string }
-  /** The key's `exp` is before this CLI's release date: it covers older releases only. */
-  | { readonly kind: 'outdated'; readonly exp: string; readonly released: string }
   | { readonly kind: 'no-public-key' };
 
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
-const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 export function checkKey(key: string | undefined, context: KeyContext): KeyCheck {
   if (key === undefined) return { kind: 'missing' };
@@ -92,16 +82,7 @@ export function checkKey(key: string | undefined, context: KeyContext): KeyCheck
   if (payload === undefined) return { kind: 'malformed' };
   if (payload.v !== KEY_VERSION) return { kind: 'unknown-version', version: String(payload.v) };
   if (payload.product !== KEY_PRODUCT) return { kind: 'wrong-product', product: payload.product };
-
-  const lastRelease = dayStart(payload.exp);
-  if (lastRelease === undefined) return { kind: 'malformed' };
-  // A release date that is not a real date fails closed: no key covers it. `version.ts
-  // check` refuses to let one ship, so a buyer never sees this.
-  const released = dayStart(context.released);
-  if (released === undefined || lastRelease < released) {
-    return { kind: 'outdated', exp: payload.exp, released: context.released };
-  }
-  return { kind: 'valid', exp: payload.exp };
+  return { kind: 'valid' };
 }
 
 /** Issue a key. Used by `scripts/sign-key.ts` and the tests; useless without the private key. */
@@ -122,21 +103,9 @@ function readPayload(data: string): KeyPayload | undefined {
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   const v: unknown = Reflect.get(parsed, 'v');
   const product: unknown = Reflect.get(parsed, 'product');
-  const exp: unknown = Reflect.get(parsed, 'exp');
-  if (typeof v !== 'number' || typeof product !== 'string' || typeof exp !== 'string') {
-    return undefined;
-  }
-  return { v, product, exp };
-}
-
-/** Midnight UTC at the start of `date`, or undefined if it is not a real calendar date. */
-function dayStart(date: string): number | undefined {
-  const match = DATE.exec(date);
-  if (match === null) return undefined;
-  const [, y = '', m = '', d = ''] = match;
-  const time = Date.UTC(Number(y), Number(m) - 1, Number(d));
-  // Date.UTC rolls 2027-02-30 over to March; a real date round-trips.
-  return new Date(time).toISOString().startsWith(date) ? time : undefined;
+  // Other fields are ignored: the signature, checked first, already vouches for them.
+  if (typeof v !== 'number' || typeof product !== 'string') return undefined;
+  return { v, product };
 }
 
 /** One line for a refused key: what was wrong, then what to do. */
@@ -162,11 +131,6 @@ export function describeKey(check: Exclude<KeyCheck, { kind: 'valid' }>): {
       };
     case 'wrong-product':
       return { got: `a key for ${JSON.stringify(check.product)}`, hint: reload };
-    case 'outdated':
-      return {
-        got: `a key for CLI releases through ${check.exp}, but this CLI was released ${check.released}`,
-        hint: 'Use the CLI version the paid skill pins, or reload the skill for a newer key.',
-      };
     case 'no-public-key':
       return {
         got: 'a key this build cannot check',

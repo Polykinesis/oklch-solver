@@ -3,19 +3,14 @@
  *
  *   node scripts/version.ts set 0.2.0 [file...]   write it everywhere below, and into the CLI
  *                                                 pins of each extra file given, such as a
- *                                                 skill kept in another repository; write
- *                                                 today's date, UTC, as the CLI's release
- *                                                 date
+ *                                                 skill kept in another repository
  *   node scripts/version.ts check                 fail if any place disagrees (part of
  *                                                 pnpm check)
- *   node scripts/version.ts check --tag v0.2.0    also fail if the tag disagrees, the CLI
- *                                                 has no public key, the release date is in
- *                                                 the future or over 14 days old, or the
- *                                                 paid key does not cover it (release only)
+ *   node scripts/version.ts check --tag v0.2.0    also fail if the tag disagrees or the CLI
+ *                                                 has no public key (release only)
  *   node scripts/version.ts skill <SKILL.md>
  *       fail unless that skill pins this checkout's CLI version and carries exactly one key
- *       that verifies against this checkout's public key, covers this checkout's release
- *       date, and has PAID_KEY_EXPIRES as its exp
+ *       that verifies against this checkout's public key
  *
  * The library and the CLI release in lockstep, the plugin manifest carries the same
  * version, and every skill, README and help page that pins the CLI pins that exact version,
@@ -32,29 +27,12 @@ const TAG = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const CLI_MANIFEST = 'packages/cli/package.json';
 const MANIFESTS = ['packages/solver/package.json', CLI_MANIFEST, '.claude-plugin/plugin.json'];
 const KEY_SOURCE = 'packages/cli/src/key.ts';
-const RELEASE_SOURCE = 'packages/cli/src/release.ts';
 const VERSION_FIELD = /^(\s*"version":\s*")([^"]+)(")/m;
-/** Read and written as text, like the versions, so `set` and `check` agree on one form. */
-const RELEASED_FIELD = /^(export const RELEASED = ')([^']*)(';)$/m;
 // Global: use with replace, match and matchAll only. `test` would carry lastIndex over.
 const CLI_PIN = /(@polykinesis\/oklch-solver-cli@)(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
 /** A key's payload is base64url JSON, so it starts `eyJ`, which is `{"`. */
 const SKILL_KEY = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g;
 const PUBLIC_KEY_FORM = /^[A-Za-z0-9_-]{43}$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-/** How old a release date may be when its tag is pushed. Older, and `set` is run again. */
-const RELEASE_FRESH_DAYS = 14;
-const DAY_MS = 86_400_000;
-
-/**
- * The last CLI release date, UTC, that the paid skill's current key covers. Only the date:
- * the key and the skill live in another repository, and any buyer can read this date in the
- * key anyway. `check --tag` refuses a release dated after it, so no release ships that the
- * buyers' key does not unlock. `skill`, which the paid skill's repository runs on every
- * push and weekly, fails unless its key's exp is exactly this date, which keeps it true.
- * Change it with each new key.
- */
-const PAID_KEY_EXPIRES = '2027-02-23';
 const USAGE = [
   'usage: node scripts/version.ts set <major.minor.patch[-pre]> [file...]',
   '       node scripts/version.ts check [--tag vX.Y.Z]',
@@ -83,23 +61,6 @@ async function pinnedFiles(): Promise<string[]> {
 /** A file in this repository, by its path from the root. */
 const read = (path: string) => readFile(new URL(path, root), 'utf8');
 
-/** Today, UTC, as YYYY-MM-DD. */
-const today = (now: Date): string => now.toISOString().slice(0, 10);
-
-/** Midnight UTC at the start of `date`, or undefined unless it is a real YYYY-MM-DD date. */
-function dayStart(date: string): number | undefined {
-  if (!DATE.test(date)) return undefined;
-  const start = Date.parse(`${date}T00:00:00Z`);
-  // A date that does not exist, such as 2027-02-30, either fails to parse or rolls over.
-  if (Number.isNaN(start) || !new Date(start).toISOString().startsWith(date)) return undefined;
-  return start;
-}
-
-/** The CLI's release date as release.ts holds it, or undefined if it is not in that form. */
-async function released(): Promise<string | undefined> {
-  return RELEASED_FIELD.exec(await read(RELEASE_SOURCE))?.[2];
-}
-
 async function set(version: string, extra: readonly string[]): Promise<void> {
   // Every edit is made in memory first, so a bad path or a file without a pin writes nothing.
   const edits: { target: URL | string; text: string }[] = [];
@@ -111,15 +72,6 @@ async function set(version: string, extra: readonly string[]): Promise<void> {
       text: text.replace(VERSION_FIELD, `$1${version}$3`),
     });
   }
-  const date = today(new Date());
-  const releaseText = await read(RELEASE_SOURCE);
-  if (!RELEASED_FIELD.test(releaseText)) {
-    throw new Error(`${RELEASE_SOURCE} has no "export const RELEASED = '...';" line.`);
-  }
-  edits.push({
-    target: new URL(RELEASE_SOURCE, root),
-    text: releaseText.replace(RELEASED_FIELD, `$1${date}$3`),
-  });
   for (const path of await pinnedFiles()) {
     const text = await read(path);
     edits.push({ target: new URL(path, root), text: text.replace(CLI_PIN, `$1${version}`) });
@@ -134,7 +86,7 @@ async function set(version: string, extra: readonly string[]): Promise<void> {
   }
   for (const { target, text } of edits) await writeFile(target, text);
   const also = extra.length > 0 ? `, and in ${extra.join(', ')}` : '';
-  process.stdout.write(`version: set ${version}${also}; released ${date}\n`);
+  process.stdout.write(`version: set ${version}${also}\n`);
 }
 
 async function check(tag: string | undefined): Promise<string[]> {
@@ -163,7 +115,6 @@ async function check(tag: string | undefined): Promise<string[]> {
   }
 
   problems.push(...publicKeyProblems(tag !== undefined));
-  problems.push(...releaseProblems(await released(), tag !== undefined, new Date()));
 
   // The CLI depends on the library through the workspace; pnpm pack rewrites it to the
   // exact version. Anything else would publish a range or a stale pin.
@@ -199,61 +150,15 @@ function publicKeyProblems(required: boolean): string[] {
   return [];
 }
 
-/**
- * Both dates are always real dates. With `release`, the release date is also today or up to
- * RELEASE_FRESH_DAYS before it, and the paid key covers it. The window stops a stale date
- * being tagged, which would let an older key unlock a CLI built long after it.
- */
-function releaseProblems(date: string | undefined, release: boolean, now: Date): string[] {
-  const problems: string[] = [];
-  const releasedAt = date === undefined ? undefined : dayStart(date);
-  if (date === undefined || releasedAt === undefined) {
-    problems.push(
-      `${RELEASE_SOURCE}: RELEASED is not a real YYYY-MM-DD date in the form version.ts writes (${date ?? "no export const RELEASED = '...'; line"}). Run: pnpm version:set <version>`,
-    );
-  }
-  if (dayStart(PAID_KEY_EXPIRES) === undefined) {
-    problems.push(
-      `scripts/version.ts: PAID_KEY_EXPIRES is not a real YYYY-MM-DD date (${PAID_KEY_EXPIRES})`,
-    );
-  }
-  if (!release || date === undefined || releasedAt === undefined || problems.length > 0) {
-    return problems;
-  }
-
-  const age = Math.round((Date.parse(`${today(now)}T00:00:00Z`) - releasedAt) / DAY_MS);
-  if (age < 0) {
-    problems.push(
-      `${RELEASE_SOURCE}: the release date ${date} is in the future (today is ${today(now)}).`,
-    );
-  } else if (age > RELEASE_FRESH_DAYS) {
-    problems.push(
-      `${RELEASE_SOURCE}: the release date ${date} is ${String(age)} days old; a tag needs it within ${String(RELEASE_FRESH_DAYS)}. Run pnpm version:set again, with the paid skill's path.`,
-    );
-  }
-  if (PAID_KEY_EXPIRES < date) {
-    problems.push(
-      `the paid skill's key covers CLI releases through ${PAID_KEY_EXPIRES}, but this release is dated ${date}. Issue a new key and update PAID_KEY_EXPIRES first.`,
-    );
-  }
-  return problems;
-}
-
 type SkillCheck =
-  | {
-      readonly kind: 'ok';
-      readonly version: string;
-      readonly exp: string;
-      readonly released: string;
-    }
+  | { readonly kind: 'ok'; readonly version: string }
   | { readonly kind: 'failed'; readonly problems: readonly string[] };
 
 /**
  * A paid skill carries the one key every buyer uses and pins the CLI that checks it. If the
- * key does not verify against this checkout's PUBLIC_KEY, does not cover this checkout's
- * release date, or the pin names another version, every buyer of the pinned CLI fails until
- * a fixed upload clears the marketplace's review. The same check holds at release and on a
- * schedule: nothing in it depends on today's date.
+ * key does not verify against this checkout's PUBLIC_KEY, or the pin names another version,
+ * every buyer of the pinned CLI fails until a fixed upload clears the marketplace's review.
+ * The same check holds at release and on a schedule: nothing in it depends on the date.
  */
 async function checkSkill(path: string): Promise<SkillCheck> {
   const failed = (...problems: string[]): SkillCheck => ({ kind: 'failed', problems });
@@ -268,10 +173,6 @@ async function checkSkill(path: string): Promise<SkillCheck> {
   }
   const cli = VERSION_FIELD.exec(await read(CLI_MANIFEST))?.[2];
   if (cli === undefined) return failed(`${CLI_MANIFEST}: no "version" field`);
-  const date = await released();
-  if (date === undefined || dayStart(date) === undefined) {
-    return failed(...releaseProblems(date, false, new Date()));
-  }
 
   const problems: string[] = [];
   const pins = [...text.matchAll(CLI_PIN)].map((match) => match[2] ?? '');
@@ -290,15 +191,10 @@ async function checkSkill(path: string): Promise<SkillCheck> {
   if (keys.size !== 1 || key === undefined) {
     return failed(...problems, `${path}: expected exactly one key, found ${String(keys.size)}`);
   }
-  const result = checkKey(key, { publicKey: PUBLIC_KEY, released: date });
+  const result = checkKey(key, { publicKey: PUBLIC_KEY });
   switch (result.kind) {
     case 'valid':
       break;
-    case 'outdated':
-      return failed(
-        ...problems,
-        `${path}: the key covers CLI releases through ${result.exp}, but this checkout's CLI is dated ${date}. Issue a new one with scripts/sign-key.ts.`,
-      );
     case 'missing':
     case 'malformed':
     case 'bad-signature':
@@ -315,13 +211,8 @@ async function checkSkill(path: string): Promise<SkillCheck> {
     }
   }
 
-  if (result.exp !== PAID_KEY_EXPIRES) {
-    problems.push(
-      `${path}: the key works through ${result.exp}, but scripts/version.ts records PAID_KEY_EXPIRES as ${PAID_KEY_EXPIRES}. Set it to ${result.exp} in the public repository.`,
-    );
-  }
   if (problems.length > 0) return failed(...problems);
-  return { kind: 'ok', version: cli, exp: result.exp, released: date };
+  return { kind: 'ok', version: cli };
 }
 
 function usage(): never {
@@ -370,7 +261,7 @@ if (command === 'set') {
   const result = await checkSkill(path);
   if (result.kind === 'failed') report(result.problems);
   process.stdout.write(
-    `version: ${path} pins ${result.version}; its key covers CLI releases through ${result.exp}, and this CLI is dated ${result.released}\n`,
+    `version: ${path} pins ${result.version}, and its key verifies against PUBLIC_KEY\n`,
   );
 } else {
   usage();

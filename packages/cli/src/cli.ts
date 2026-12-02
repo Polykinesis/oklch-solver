@@ -83,9 +83,7 @@ Usage:
   --key <key>                              Any command: unlocks the paid features. The paid
                                            oklch-solver skill supplies it. init, help, audit,
                                            check and a free solve ignore it; fit checks any
-                                           key it is given, since a key asks for the fit. A
-                                           key covers every CLI released on or before its
-                                           date.
+                                           key it is given, since a key asks for the fit.
   --json                                   Any command: machine-readable output on stdout.
   --help                                   This overview. After a command, that command's
                                            full page, as help <command> prints it.
@@ -133,8 +131,7 @@ const QUOTE_HINT = "Quote hex colours: '#2563eb'. Unquoted, the shell reads # as
 const KEY_SHAPE = /^\s*eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\s*$/;
 
 /**
- * `context` holds the public key and this CLI's release date; tests inject a throwaway
- * keypair and their own date. The clock is never read.
+ * `context` holds the public key; tests inject a throwaway keypair. The clock is never read.
  */
 export async function run(
   argv: readonly string[],
@@ -250,7 +247,7 @@ async function runCommand(
     case 'init': {
       const extra = tooMany(args, 1, '[path]');
       if (extra !== undefined) return extra;
-      // init never refuses a key: a bad or outdated one only gets the free next command.
+      // init never refuses a key: a refused one only gets the free next command.
       return init({
         path: args[0] ?? DEFAULT_CONFIG_PATH,
         json,
