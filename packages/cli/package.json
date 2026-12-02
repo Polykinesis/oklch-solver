@@ -1,6 +1,6 @@
 {
   "name": "@polykinesis/oklch-solver-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Command line for @polykinesis/oklch-solver. Solve a palette from a config, audit emitted tokens, fit one colour against a background. Exports CSS, Tailwind v4 and DTCG.",
   "license": "MIT",
   "author": "Polykinesis Ltd",

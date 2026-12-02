@@ -172,7 +172,7 @@ on the page itself, so the review removes "Muted text on page" and keeps the res
 
 ```json example-pairs
 {
-  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/pairs.schema.json",
+  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/pairs.schema.json",
   "themes": [
     { "name": "light", "selector": ":root" },
     { "name": "dark", "selector": ".dark" }

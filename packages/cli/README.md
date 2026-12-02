@@ -22,7 +22,7 @@ npm install --save-dev @polykinesis/oklch-solver-cli
 npx oklch-solver --help
 
 # or without installing, pinned (what the skill does)
-npx --yes --package @polykinesis/oklch-solver-cli@0.1.0 oklch-solver --help
+npx --yes --package @polykinesis/oklch-solver-cli@0.2.0 oklch-solver --help
 ```
 
 Quote hex colours: `'#2563eb'`. Unquoted, the shell reads `#` as the start of a comment.
@@ -203,7 +203,7 @@ sits on which:
 
 ```json
 {
-  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/pairs.schema.json",
+  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/pairs.schema.json",
   "themes": [
     { "name": "light", "selector": ":root" },
     { "name": "dark", "selector": ".dark" }
@@ -495,7 +495,7 @@ product's own, if given. Validated before anything runs: unknown keys are errors
 
 ```json
 {
-  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json",
+  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/config.schema.json",
   "neutral": { "hue": 265, "chroma": 0.012, "depth": 0.18 },
   "products": [{ "key": "north", "name": "North", "hue": 254, "chroma": 0.15 }],
   "semantics": [{ "key": "success", "label": "Success", "hue": 152, "chroma": 0.13 }]

@@ -5,7 +5,7 @@ Below, `oklch-solver` stands for the full command your skill runs it with.
 
 It never overwrites: if the file exists, edit it instead. It is JSON, checked against a schema
 before anything is solved. The schema for editors is at
-`https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json`,
+`https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/config.schema.json`,
 and `init` puts that URL in `$schema`.
 
 The config holds hues and chromas. The solver chooses every lightness so that contrast holds,

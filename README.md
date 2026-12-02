@@ -103,7 +103,7 @@ border made less transparent, then grades the copy again. The pairs file and `--
 
 Then ask in plain words: "Our brand colour is #2563eb. Set up accessible CSS colour tokens."
 or "Do the colours in app/globals.css pass contrast?" The skill writes the pairs file itself,
-from how your components use the colours. It runs `npx --yes --package @polykinesis/oklch-solver-cli@0.1.0 oklch-solver`, so the
+from how your components use the colours. It runs `npx --yes --package @polykinesis/oklch-solver-cli@0.2.0 oklch-solver`, so the
 first run downloads that exact version.
 
 ## Free and paid

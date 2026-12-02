@@ -126,7 +126,7 @@ take the brand hue. `oklch-solver.json`, as `init` wrote it:
 
 ```json example-config
 {
-  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/config.schema.json",
+  "$schema": "https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/config.schema.json",
   "neutral": { "hue": 262.88, "chroma": 0.012, "depth": 0.18 },
   "products": [
     { "key": "app", "name": "App", "hue": 262.88, "chroma": 0.2152, "lightness": 0.5461 }

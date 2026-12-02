@@ -1,6 +1,6 @@
 {
   "name": "@polykinesis/oklch-solver",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Constraint solver over OKLCH. Give it hue and intent; it computes the lightness that satisfies WCAG AA and tells you what it moved. Zero runtime dependencies.",
   "license": "MIT",
   "author": "Polykinesis Ltd",

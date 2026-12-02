@@ -55,7 +55,7 @@ properties, even when they hold a colour.
 ## The format
 
 JSON, checked against a schema before anything is read. The schema for editors is at
-`https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.1.0/schema/pairs.schema.json`.
+`https://cdn.jsdelivr.net/npm/@polykinesis/oklch-solver-cli@0.2.0/schema/pairs.schema.json`.
 
 | Field | Meaning |
 | --- | --- |

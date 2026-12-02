@@ -24,7 +24,7 @@ v4 and DTCG output, fitting one colour, and repairing an existing palette.
 Every command runs the pinned CLI through npx:
 
 ```sh
-npx --yes --package @polykinesis/oklch-solver-cli@0.1.0 oklch-solver <command>
+npx --yes --package @polykinesis/oklch-solver-cli@0.2.0 oklch-solver <command>
 ```
 
 npx downloads `@polykinesis/oklch-solver-cli` from the npm registry on first use. The CLI
