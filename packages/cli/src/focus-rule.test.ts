@@ -195,6 +195,24 @@ describe('readFocusRules', () => {
     });
   });
 
+  it("reads past the library's own exclusion of an input group's control, and no other :not()", () => {
+    const list = ':is(input, textarea, select, [role=combobox])';
+    for (const css of [
+      rule(`${list}:not([data-slot='input-group-control']):focus-visible`, RING),
+      rule(`${list}:not( [data-slot="input-group-control"] ):focus-visible`, RING),
+    ]) {
+      expect(read(css).coverage?.missing.fields, css).toEqual([]);
+    }
+    const bare = rule('input:not([data-slot="input-group-control"]):focus-visible', RING);
+    expect(read(bare).coverage?.missing.fields).toEqual([
+      'textarea',
+      'select',
+      '[role="combobox"]',
+    ]);
+    const other = rule(`${list}:not(.quiet):focus-visible`, RING);
+    expect(read(other).coverage?.missing.fields).toEqual(FIELDS);
+  });
+
   it('never throws on a stylesheet that parses', () => {
     const piece = fc.constantFrom(
       'button',
@@ -233,7 +251,7 @@ describe('readFocusRules', () => {
 });
 
 describe('focusRuleCss', () => {
-  it("writes shadcn's snippet with the field and input-group selectors added", () => {
+  it("writes shadcn's snippet with the fields and input groups added, the group's control left out", () => {
     expect(focusRuleCss(shadcn)).toBe(`:is(
   button,
   a[href],
@@ -247,7 +265,7 @@ describe('focusRuleCss', () => {
   textarea,
   select,
   [role="combobox"]
-):focus-visible,
+):not([data-slot="input-group-control"]):focus-visible,
 [data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

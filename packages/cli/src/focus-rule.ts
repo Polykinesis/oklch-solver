@@ -23,7 +23,9 @@
  *
  * Coverage is taken across every rule found. A control is covered when a selector focuses
  * it, alone or in an `:is()` or `:where()` list, as written or as a bare tag (`a` covers
- * `a[href]`). A bare `:focus-visible` covers every control.
+ * `a[href]`). A bare `:focus-visible` covers every control. The library's own exclusion of
+ * the control inside an input group, `:not([data-slot="input-group-control"])`, may follow
+ * the list: that control's ring is the group's. Any other `:not()` is not read.
  */
 import type { Declaration, Root, Rule } from 'postcss';
 import { list } from 'postcss';
@@ -132,7 +134,9 @@ export function readFocusRules(root: Root, library: FocusLibrary): FocusRules {
   const found = rules.filter((entry) => entry.kind === 'found');
   if (found.length === 0) return { rules, coverage: undefined };
   const selectors = subjects.flat();
-  const covered = (control: string): boolean => selectors.some((s) => covers(s, control));
+  const exclusion = `:not(${normaliseSelector(library.groupControl)})`;
+  const covered = (control: string): boolean =>
+    selectors.some((s) => covers(s, control, exclusion));
   const group = normaliseSelector(library.inputGroup);
   return {
     rules,
@@ -188,10 +192,17 @@ function focuses(selector: string): boolean {
   return selector.endsWith(FOCUS) || /:has\(.*:focus-visible\)$/.test(selector);
 }
 
-/** Whether `selector` (normalised) focuses `control` itself. */
-function covers(selector: string, control: string): boolean {
+/**
+ * Whether `selector` (normalised) focuses `control` itself. `exclusion`, the library's
+ * `:not()` for the control inside an input group, may close the subject and is read past;
+ * only that exact text is, so any other `:not()` leaves the control uncovered.
+ */
+function covers(selector: string, control: string, exclusion: string): boolean {
   if (!selector.endsWith(FOCUS)) return false;
-  const subject = selector.slice(0, -FOCUS.length).trim();
+  const written = selector.slice(0, -FOCUS.length).trim();
+  const subject = written.endsWith(exclusion)
+    ? written.slice(0, -exclusion.length).trim()
+    : written;
   if (subject === '' || subject === '*') return true;
   const wanted = normaliseSelector(control);
   return itemsOf(subject).some(

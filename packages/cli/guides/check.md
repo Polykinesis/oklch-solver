@@ -48,6 +48,11 @@ expected; `3` a bug in the CLI; `4` `--fix` without a valid key.
   A line under Unmet then says the input groups draw the translucent ring; it changes no count
   and no exit code. Ignore it if the project has no input groups.
 
+  The control inside an input group is an `input` or `textarea` too, but its group draws the
+  ring. So the suggested rule leaves it out with `:not([data-slot="input-group-control"])`;
+  without that, the control draws a second outline inside the group's. `check` reads that
+  `:not()` after the list and no other: a list closed by any other `:not()` covers nothing.
+
   A rule with no `outline-offset` above 0 touches the control, so `--ring` is also graded on
   `--primary`. The pairs file never makes a pair solid; only the stylesheet does.
 
@@ -268,7 +273,7 @@ A class paints --ring translucent, and the focus ring fails where it does. This 
   textarea,
   select,
   [role="combobox"]
-):focus-visible,
+):not([data-slot="input-group-control"]):focus-visible,
 [data-slot="input-group"]:has([data-slot="input-group-control"]:focus-visible) {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
