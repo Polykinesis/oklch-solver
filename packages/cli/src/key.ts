@@ -18,12 +18,13 @@ export const KEY_VERSION = 1;
 
 /**
  * The Polykinesis public key, as the `x` of an Ed25519 JWK (base64url, 32 bytes). Generated
- * 2026-11-25 with `node scripts/sign-key.ts keypair`; the private half is held by the owner
- * and never enters this repository. Replacing it invalidates every key issued before.
+ * 2026-12-03 with `node scripts/sign-key.ts keypair`, replacing earlier keypairs before any
+ * release carried them; the private half is held by the owner and never enters this
+ * repository. Replacing it invalidates every key issued before.
  *
  * Typed as possibly unset so a build without one fails closed rather than not compiling.
  */
-export const PUBLIC_KEY: string | undefined = 'UyYmXCK72VzhvgZSIuGxTErdWqO-HPwIgsA_7w70BBE';
+export const PUBLIC_KEY: string | undefined = 'PYjIs_cPHfGLidygZJJZaUkOqAAopTIhvUpuyB_0XMA';
 
 export interface KeyPayload {
   readonly v: number;
