@@ -46,7 +46,7 @@
   "dependencies": {
     "@polykinesis/oklch-solver": "workspace:*",
     "culori": "4.0.2",
-    "postcss": "8.5.33",
+    "postcss": "8.5.34",
     "zod": "4.6.7"
   }
 }
